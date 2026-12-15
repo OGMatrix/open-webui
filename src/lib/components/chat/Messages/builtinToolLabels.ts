@@ -57,8 +57,6 @@ const labels = (t: Translate, name: string): Labels | null => {
 		// Notes
 		case 'search_notes':
 			return [t('Searching notes'), t('Searched notes'), t('Failed to search notes')];
-		case 'view_note':
-			return [t('Reading note'), t('Read note'), t('Failed to read note')];
 		case 'manage_note':
 			return [t('Managing note'), t('Managed note'), t('Failed to manage note')];
 

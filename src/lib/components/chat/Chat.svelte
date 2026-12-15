@@ -1303,9 +1303,9 @@
 	 * Open an answer as a document beside the conversation.
 	 *
 	 * A canvas is a note. Everything needed to edit one is already here -- the
-	 * model has view_note and replace_note_content, and the server announces every
-	 * change -- so what this adds is the one direction that was missing: getting
-	 * from an answer to a document at all.
+	 * model has manage_note, and the server announces every change -- so what
+	 * this adds is the one direction that was missing: getting from an answer
+	 * to a document at all.
 	 */
 	const openInCanvas = async (content: string) => {
 		const title = titleFor(content, $i18n.t('Untitled'));
@@ -1363,10 +1363,14 @@
 
 	/** Everything the model should know about what is open beside the chat. */
 	const withOpenContext = (text: string) => {
-		const withNote =
-			embedded && selectedText?.trim()
-				? `${text}\n\nSelected note text for replace_note_content operations:\n${selectedText.trim()}`
-				: text;
+		let withNote = text;
+		if (embedded) {
+			// The notes page knows which page the reader is looking at; the model
+			// edits that page, and reads the selection as manage_note input.
+			if (notePageId) withNote += `\n\nActive note page_id: ${notePageId}`;
+			const selected = selectedText?.trim();
+			if (selected) withNote += `\n\nSelected note text for manage_note updates:\n${selected}`;
+		}
 
 		// A document open beside an ordinary conversation gets what the notes page
 		// already gives its own embedded chat: the model is told which note it is

@@ -43,10 +43,9 @@ describe('telling the model which document is open', () => {
 		expect(context).toContain('Deployment checklist');
 	});
 
-	it('names the tools that read and change it', () => {
+	it('names the tool that reads and changes it', () => {
 		const context = canvasContext({ id: 'abc123' });
-		expect(context).toContain('view_note');
-		expect(context).toContain('replace_note_content');
+		expect(context).toContain('manage_note');
 	});
 
 	it('does not paste the document into every message', () => {

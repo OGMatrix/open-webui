@@ -4,8 +4,8 @@ import { markdownToText } from './chatSearch';
  * A canvas is a note held open beside a conversation.
  *
  * Everything needed to edit one already exists: notes store markdown, the
- * model has `view_note` and `replace_note_content` -- which takes ranges, not
- * just whole documents -- and the server announces every change on a socket.
+ * model has `manage_note` -- which takes ranges, not just whole documents --
+ * and the server announces every change on a socket.
  * What was missing was a way to get from an answer to a document at all: the
  * bridge ran one way, from the notes page into a chat embedded in it.
  *
@@ -41,7 +41,7 @@ export interface CanvasNote {
 /**
  * What the model is told about the document beside the conversation.
  *
- * The name and the identifier, not the contents. `view_note` can fetch those
+ * The name and the identifier, not the contents. `manage_note` can fetch those
  * when they are needed, and pasting a whole document into every message would
  * cost its length in tokens on every turn while going stale the moment either
  * side edited it.
@@ -52,7 +52,7 @@ export const canvasContext = (note: CanvasNote | null, selection = ''): string =
 	const name = (note.title ?? '').trim();
 	const lines = [
 		`A document is open beside this conversation: note id \`${note.id}\`${name ? ` titled "${name}"` : ''}.`,
-		'Read it with view_note and change it with replace_note_content. When the user asks for a change to it, edit the note rather than repeating the whole document back in your reply.'
+		'Read and change it with the manage_note tool. When the user asks for a change to it, edit the note rather than repeating the whole document back in your reply.'
 	];
 
 	const selected = selection.trim();
