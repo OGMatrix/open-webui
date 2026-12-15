@@ -2552,7 +2552,9 @@ async def process_chat_payload(request, form_data, user, metadata, model):
 
     async def compact_history(messages: list[dict], summary_form_data: dict | None):
         """Compact the history, shown in this response's output while it runs; only a failure stays."""
-        split = await split_messages(messages, metadata, chat_system_prompt)
+        split = await split_messages(
+            messages, metadata, chat_system_prompt, request=request, model=model, model_id=form_data['model']
+        )
         item = None
         # A continued reply keeps its own output, so only a new one shows the compaction.
         if split.compacted and not metadata.get('assistant_message_id'):
@@ -6746,7 +6748,9 @@ async def streaming_chat_response_handler(response, ctx):
                                         set_last_user_message_content(
                                             metadata.get('base_user_prompt') or user_message, [message]
                                         )
-                                    split = await split_messages(messages, metadata)
+                                    split = await split_messages(
+                                        messages, metadata, request=request, model=model, model_id=form_data['model']
+                                    )
                                     if split.compacted:
                                         item = {
                                             'type': 'open_webui:context_compaction',

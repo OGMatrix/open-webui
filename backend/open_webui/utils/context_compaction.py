@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from open_webui.models.chats import Chats
 from open_webui.models.config import Config
 from open_webui.utils.chat_id import is_saved_chat_id
+from open_webui.utils.context_budget import DEFAULT_TRIGGER_RATIO, resolve_budget
 from open_webui.utils.json_codec import JSONCodec
 from open_webui.utils.misc import (
     convert_output_to_messages,
@@ -74,7 +75,14 @@ class MessageSplit:
     messages: list[dict]
 
 
-async def split_messages(messages: list[dict], metadata: dict, system_prompt: str = '') -> MessageSplit:
+async def split_messages(
+    messages: list[dict],
+    metadata: dict,
+    system_prompt: str = '',
+    request: Any = None,
+    model: dict | None = None,
+    model_id: str | None = None,
+) -> MessageSplit:
     """Divide messages at the compaction boundary; under the threshold nothing is compacted."""
     config = await _load_config()
     if not config['enable']:
@@ -85,7 +93,9 @@ async def split_messages(messages: list[dict], metadata: dict, system_prompt: st
 
     messages, summary = _apply_latest_summary_checkpoint(messages)
     system_prompt = system_prompt or (get_content_from_message(system_messages[0]) if system_messages else '')
-    token_threshold = _resolve_token_threshold(config['token_threshold'], config['token_cap'], metadata)
+    token_threshold, _window, _source = _resolve_threshold(
+        config, metadata.get('params') or {}, request, model, model_id
+    )
     if token_threshold <= 0 or _estimate_request_tokens(messages, system_prompt, summary) <= token_threshold:
         return MessageSplit(system_messages, summary, [], messages)
 
@@ -239,11 +249,16 @@ async def _load_config() -> dict:
         'chat.context_compaction.retention_percentage',
         'chat.context_compaction.prompt_template',
     )
-    token_threshold = _parse_positive_int(values.get('chat.context_compaction.token_threshold')) or 80000
+    token_threshold = _parse_positive_int(values.get('chat.context_compaction.token_threshold')) or 0
+    token_cap = _parse_positive_int(values.get('chat.context_compaction.token_cap')) or 0
     return {
         'enable': bool(values.get('chat.context_compaction.enable', False)),
+        # Zero means "work the threshold out from the model's own context window",
+        # which is the default; a number is an override used as-is. The cap, when
+        # set, trims whatever threshold applies. Neither is folded into a fixed
+        # figure here: the window is only known per model, at resolve time.
         'token_threshold': token_threshold,
-        'token_cap': _parse_positive_int(values.get('chat.context_compaction.token_cap')) or token_threshold,
+        'token_cap': token_cap,
         'retention_percentage': _clamp_retention_percentage(values.get('chat.context_compaction.retention_percentage')),
         'prompt_template': values.get('chat.context_compaction.prompt_template', '') or '',
     }
@@ -265,9 +280,37 @@ def _clamp_retention_percentage(value: Any) -> int:
     return min(50, max(10, parsed))
 
 
-def _resolve_token_threshold(global_threshold: int, global_cap: int, metadata: dict) -> int:
-    configured_threshold = _parse_positive_int((metadata.get('params') or {}).get('compact_token_threshold'))
-    return min(configured_threshold or global_threshold, global_cap)
+def _resolve_threshold(
+    config: dict,
+    params: dict,
+    request: Any = None,
+    model: dict | None = None,
+    model_id: str | None = None,
+) -> tuple[int, int, str]:
+    """The point compaction fires at, the window behind it, and where the window came from.
+
+    An explicit threshold -- a chat's own first, then the global one -- is the
+    point at which compaction fires, which is what the admin setting promises;
+    the token cap trims it. Zero means work the point out from the model: fire
+    at DEFAULT_TRIGGER_RATIO of what is usable once the answer's room and the
+    estimator's error are set aside. A model that states no window gets no
+    guess -- compacting a million-token model at six thousand tokens would
+    mangle every long conversation to guard against an overflow that was never
+    coming -- so nothing fires and the payload says the window is unknown.
+    """
+    budget = resolve_budget(
+        model,
+        params,
+        request,
+        model_id,
+        trigger_ratio=DEFAULT_TRIGGER_RATIO,
+        retention_ratio=config['retention_percentage'] / 100,
+    )
+    configured = _parse_positive_int(params.get('compact_token_threshold')) or config['token_threshold']
+    if configured:
+        cap = config['token_cap']
+        return (min(configured, cap) if cap else configured), budget.window, budget.source
+    return budget.trigger, budget.window, budget.source
 
 
 def _usage_token_count(usage: dict) -> int:
@@ -287,7 +330,7 @@ def _usage_token_count(usage: dict) -> int:
     return prompt_tokens + completion_tokens
 
 
-async def get_chat_context_usage(chat: Any, model_id: str | None = None) -> dict | None:
+async def get_chat_context_usage(chat: Any, model_id: str | None = None, request: Any = None) -> dict | None:
     config = await _load_config()
     if not config['enable']:
         return None
@@ -307,17 +350,30 @@ async def get_chat_context_usage(chat: Any, model_id: str | None = None) -> dict
     params = ((chat.chat or {}).get('params') or {}).copy()
     if model_id:
         params['model'] = model_id
-    threshold = _resolve_token_threshold(config['token_threshold'], config['token_cap'], {'params': params})
+
+    models = getattr(request.app.state, 'MODELS', {}) if request else {}
+    threshold, window, window_source = _resolve_threshold(
+        config, params, request, models.get(model_id) if model_id else None, model_id
+    )
     messages, summary = _apply_latest_summary_checkpoint(messages)
-    return _build_context_usage(_estimate_request_tokens(messages, '', summary), threshold)
+    return _build_context_usage(
+        _estimate_request_tokens(messages, '', summary), threshold, window, window_source, config['enable']
+    )
 
 
-def _build_context_usage(tokens: int, threshold: int) -> dict:
+def _build_context_usage(
+    tokens: int, threshold: int, window: int = 0, window_source: str = 'unknown', enabled: bool = True
+) -> dict:
     return {
         'tokens': tokens,
         'estimated_tokens': tokens,
         'threshold': threshold,
         'percent': round((tokens / threshold) * 100) if threshold > 0 else 0,
+        # The window the threshold was worked out from, and who stated it, so the
+        # meter can say whether it is filling against a model's own size or a guess.
+        'window': window,
+        'window_source': window_source,
+        'enabled': enabled,
         'source': 'estimated',
     }
 

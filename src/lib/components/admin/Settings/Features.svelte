@@ -566,9 +566,10 @@
 						<input
 							id={`${labelId}-control`}
 							type="number"
-							min="1"
+							min="0"
 							step="1"
 							class="{inputClass} w-28!"
+							placeholder={$i18n.t('Automatic')}
 							bind:value={chatConfig.CONTEXT_COMPACTION_TOKEN_THRESHOLD}
 						/>
 					</AdminSettingRow>
@@ -581,9 +582,10 @@
 						<input
 							id={`${labelId}-control`}
 							type="number"
-							min="1"
+							min="0"
 							step="1"
 							class="{inputClass} w-28!"
+							placeholder={$i18n.t('None')}
 							bind:value={chatConfig.CONTEXT_COMPACTION_TOKEN_CAP}
 						/>
 					</AdminSettingRow>
