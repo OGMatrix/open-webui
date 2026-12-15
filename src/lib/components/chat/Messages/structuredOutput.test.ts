@@ -327,4 +327,94 @@ describe('laying the steps out one below another', () => {
 		expect(steps).toHaveLength(5);
 		expect(texts).toEqual(['Now let me look at the actual state.']);
 	});
+
+	// The folded layout learned these from upstream; the flat one must show
+	// them too, or a hidden call leaks, a chart never draws, and an image
+	// becomes an empty row.
+	const fileResult = (id: string): OutputItem => ({
+		type: 'function_call_output',
+		call_id: id,
+		output: [
+			{
+				type: 'output_text',
+				text: JSON.stringify({
+					type: 'file',
+					path: '/tmp/a.png',
+					source: 'open_webui',
+					exists: true
+				})
+			}
+		]
+	});
+
+	it('does not show a call the model marked hidden', () => {
+		const items = [{ ...call('secret', '1'), hidden: true }, result('1'), says('done')];
+		expect(picture(items)).toEqual(['"done"']);
+	});
+
+	it('does not show the file a hidden call displayed', () => {
+		const shown = (hidden: boolean) =>
+			buildOutputDisplayItems(
+				[{ ...call('display_file', '1'), hidden, arguments: '{}' }, fileResult('1')],
+				true,
+				inline
+			).map((item: any) => item.type);
+		expect(shown(false)).toContain('file');
+		expect(shown(true)).not.toContain('file');
+	});
+
+	it('shows a visualization the model rendered, with its output when it arrived', () => {
+		const built = buildOutputDisplayItems(
+			[
+				{
+					type: 'function_call',
+					name: 'render_visualization',
+					tool_type: 'builtin',
+					tool_id: 'builtin:render_visualization',
+					call_id: 'v1',
+					status: 'completed'
+				},
+				result('v1')
+			],
+			true,
+			inline
+		);
+		expect(built).toHaveLength(1);
+		expect((built[0] as any).type).toBe('visualization');
+		expect((built[0] as any).result).toBeTruthy();
+	});
+
+	it('shows a compaction summary as its own row', () => {
+		const built = buildOutputDisplayItems(
+			[
+				call('a', '1'),
+				result('1'),
+				{
+					type: 'open_webui:context_compaction',
+					id: 'c1',
+					summary: 'folded earlier turns',
+					status: 'completed'
+				}
+			],
+			true,
+			inline
+		);
+		expect(built.map((item: any) => item.type)).toEqual(['detail_single', 'context_compaction']);
+		expect((built[1] as any).summary).toBe('folded earlier turns');
+	});
+
+	it('shows a generated image as a data URL', () => {
+		const built = buildOutputDisplayItems(
+			[{ type: 'image_generation_call', id: 'i1', result: 'YWJj', output_format: 'webp' }],
+			true,
+			inline
+		);
+		expect(built).toHaveLength(1);
+		expect((built[0] as any).src).toBe('data:image/webp;base64,YWJj');
+	});
+
+	it('gives reused item ids their own keys', () => {
+		const built = buildOutputDisplayItems([says('first', 'same'), says('second', 'same')], true, inline);
+		expect(built.map((item: any) => item.id)).toEqual(['same', 'same-1']);
+	});
 });

@@ -423,6 +423,62 @@ export function isHiddenToolCall(item: OutputItem): boolean {
 	);
 }
 
+/**
+ * Tool calls and their outputs by call id, so a detail token can find what
+ * came back for it, and a hidden call can hide its output too.
+ */
+function indexToolCalls(output: OutputItem[]): {
+	toolOutputByCallId: Record<string, OutputItem>;
+	toolCallByCallId: Record<string, OutputItem>;
+} {
+	const toolOutputByCallId: Record<string, OutputItem> = {};
+	const toolCallByCallId: Record<string, OutputItem> = {};
+
+	for (const item of output) {
+		if (item?.type === 'function_call_output' && item.call_id) {
+			toolOutputByCallId[item.call_id] = item;
+		} else if (item?.type === 'function_call' && (item.call_id || item.id)) {
+			toolCallByCallId[item.call_id ?? item.id ?? ''] = item;
+		}
+	}
+
+	return { toolOutputByCallId, toolCallByCallId };
+}
+
+/** A visualization a tool dispatched mid-run, shown where it was dispatched. */
+const visualizationPreviewItem = (call: OutputItem): OutputDisplayItem => ({
+	type: 'visualization',
+	id: `visualization:${call.call_id}`,
+	call
+});
+
+/** A render_visualization call, with its output when that has arrived. */
+const visualizationCallItem = (
+	item: OutputItem,
+	callId: string,
+	toolOutputByCallId: Record<string, OutputItem>
+): OutputDisplayItem => ({
+	type: 'visualization',
+	id: `visualization:${callId}`,
+	call: item,
+	result: toolOutputByCallId[callId]
+});
+
+/** The summary a compaction left behind, with its status while it is unsettled. */
+const contextCompactionItem = (item: OutputItem, index: number): OutputDisplayItem => ({
+	type: 'context_compaction',
+	id: item.id ?? `context-compaction-${index}`,
+	summary: typeof item.summary === 'string' ? item.summary : '',
+	status: item.status === 'in_progress' || item.status === 'failed' ? item.status : undefined
+});
+
+/** A generated image, as a data URL whether the provider sent one or not. */
+const imageGenerationItem = (item: OutputItem, result: string, index: number): OutputDisplayItem => ({
+	type: 'image',
+	id: item.id ?? `image-${index}`,
+	src: result.startsWith('data:') ? result : `data:image/${item.output_format || 'png'};base64,${result}`
+});
+
 export function buildOutputDisplayItems(
 	output: OutputItem[] = [],
 	// A finished message can have nothing still in progress, whatever the last
@@ -436,16 +492,7 @@ export function buildOutputDisplayItems(
 
 	const displayItems: OutputDisplayItem[] = [];
 	const currentDetailTokens: OutputDetailToken[] = [];
-	const toolOutputByCallId: Record<string, OutputItem> = {};
-	const toolCallByCallId: Record<string, OutputItem> = {};
-
-	for (const item of output) {
-		if (item?.type === 'function_call_output' && item.call_id) {
-			toolOutputByCallId[item.call_id] = item;
-		} else if (item?.type === 'function_call' && (item.call_id || item.id)) {
-			toolCallByCallId[item.call_id ?? item.id ?? ''] = item;
-		}
-	}
+	const { toolOutputByCallId, toolCallByCallId } = indexToolCalls(output);
 
 	/**
 	 * Messages seen since the last tool call, not yet placed.
@@ -501,7 +548,7 @@ export function buildOutputDisplayItems(
 
 		for (const call of getDispatchedVisualizationPreviews(item)) {
 			flushDetails();
-			displayItems.push({ type: 'visualization', id: `visualization:${call.call_id}`, call });
+			displayItems.push(visualizationPreviewItem(call));
 		}
 
 		if (isHiddenToolCall(item)) {
@@ -538,13 +585,7 @@ export function buildOutputDisplayItems(
 			(item.call_id || item.id)
 		) {
 			flushDetails();
-			const callId = item.call_id ?? item.id!;
-			displayItems.push({
-				type: 'visualization',
-				id: `visualization:${callId}`,
-				call: item,
-				result: toolOutputByCallId[callId]
-			});
+			displayItems.push(visualizationCallItem(item, item.call_id ?? item.id!, toolOutputByCallId));
 			return;
 		}
 
@@ -577,12 +618,7 @@ export function buildOutputDisplayItems(
 
 		if (item.type === 'open_webui:context_compaction') {
 			flushDetails();
-			displayItems.push({
-				type: 'context_compaction',
-				id: item.id ?? `context-compaction-${index}`,
-				summary: typeof item.summary === 'string' ? item.summary : '',
-				status: item.status === 'in_progress' || item.status === 'failed' ? item.status : undefined
-			});
+			displayItems.push(contextCompactionItem(item, index));
 			return;
 		}
 
@@ -597,13 +633,7 @@ export function buildOutputDisplayItems(
 		if (item.type === 'image_generation_call') {
 			if (typeof item.result === 'string' && item.result) {
 				flushDetails();
-				displayItems.push({
-					type: 'image',
-					id: item.id ?? `image-${index}`,
-					src: item.result.startsWith('data:')
-						? item.result
-						: `data:image/${item.output_format || 'png'};base64,${item.result}`
-				});
+				displayItems.push(imageGenerationItem(item, item.result, index));
 			}
 			return;
 		}
@@ -643,24 +673,25 @@ function buildInlineDisplayItems(
 	groupTools: boolean
 ): OutputDisplayItem[] {
 	const displayItems: OutputDisplayItem[] = [];
-	const toolOutputByCallId: Record<string, OutputItem> = {};
-	const toolCallByCallId: Record<string, OutputItem> = {};
-
-	for (const item of output) {
-		if (item?.type === 'function_call_output' && item.call_id) {
-			toolOutputByCallId[item.call_id] = item;
-		} else if (item?.type === 'function_call' && (item.call_id || item.id)) {
-			toolCallByCallId[item.call_id ?? item.id ?? ''] = item;
-		}
-	}
+	const { toolOutputByCallId, toolCallByCallId } = indexToolCalls(output);
 
 	output.forEach((item, index) => {
 		if (!item) {
 			return;
 		}
 
+		for (const call of getDispatchedVisualizationPreviews(item)) {
+			displayItems.push(visualizationPreviewItem(call));
+		}
+
+		if (isHiddenToolCall(item)) {
+			return;
+		}
+
 		if (item.type === 'function_call_output') {
-			const inlineFile = getInlineFileFromToolOutput(toolCallByCallId[item.call_id ?? ''], item);
+			const call = toolCallByCallId[item.call_id ?? ''];
+			if (call && isHiddenToolCall(call)) return;
+			const inlineFile = getInlineFileFromToolOutput(call, item);
 			if (inlineFile) {
 				displayItems.push({ type: 'file', id: item.id ?? `file-${index}`, item: inlineFile });
 			}
@@ -672,6 +703,16 @@ function buildInlineDisplayItems(
 			item.name === 'ask_user' &&
 			(item.status === 'pending' || item.status === 'in_progress')
 		) {
+			return;
+		}
+
+		if (
+			item.type === 'function_call' &&
+			item.tool_type === 'builtin' &&
+			item.tool_id === 'builtin:render_visualization' &&
+			(item.call_id || item.id)
+		) {
+			displayItems.push(visualizationCallItem(item, item.call_id ?? item.id!, toolOutputByCallId));
 			return;
 		}
 
@@ -688,6 +729,18 @@ function buildInlineDisplayItems(
 			return;
 		}
 
+		if (item.type === 'open_webui:context_compaction') {
+			displayItems.push(contextCompactionItem(item, index));
+			return;
+		}
+
+		if (item.type === 'image_generation_call') {
+			if (typeof item.result === 'string' && item.result) {
+				displayItems.push(imageGenerationItem(item, item.result, index));
+			}
+			return;
+		}
+
 		const text = getMessageText(item);
 		if (text.trim()) {
 			displayItems.push({
@@ -696,6 +749,15 @@ function buildInlineDisplayItems(
 				text
 			});
 		}
+	});
+
+	// Providers can reuse item ids across tool-call rounds.
+	const seenIds = new Set<string>();
+	displayItems.forEach((displayItem, index) => {
+		if (seenIds.has(displayItem.id)) {
+			displayItem.id = `${displayItem.id}-${index}`;
+		}
+		seenIds.add(displayItem.id);
 	});
 
 	if (!groupTools) {
