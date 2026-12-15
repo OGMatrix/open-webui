@@ -22,7 +22,7 @@
 
 	const taskEnabled = markdown?.taskEnabled;
 
-	import { marked, type Token, type Tokens } from 'marked';
+	import { type Token, type Tokens } from 'marked';
 	import { v4 as uuidv4 } from 'uuid';
 	import { unescapeHtml } from '$lib/utils';
 	import { resolveChatMessageToolCall } from '$lib/apis/chats';
@@ -165,13 +165,16 @@
 				{messageId}
 				tokens={[detailToken]}
 				{done}
+				{allowEmbeds}
 				{save}
 				{preview}
+				{onPreview}
 				{compactPreview}
 				{editCodeBlock}
 				{onTaskClick}
 				{sourceIds}
 				{onSourceClick}
+				{onOpenPath}
 			/>
 		</div>
 	{:else if detailToken?.attributes?.type === 'tool_calls'}
@@ -202,16 +205,19 @@
 					id={`${stepId}-d`}
 					{chatId}
 					{messageId}
-					tokens={marked.lexer(decode(detailToken.text))}
+					tokens={detailToken.tokens ?? []}
 					attributes={detailToken?.attributes}
 					{done}
+					{allowEmbeds}
 					{save}
 					{preview}
+					{onPreview}
 					{compactPreview}
 					{editCodeBlock}
 					{onTaskClick}
 					{sourceIds}
 					{onSourceClick}
+					{onOpenPath}
 				/>
 			</div>
 		</Collapsible>

@@ -94,16 +94,20 @@
 		tick().then(updateScrollEdges);
 	}
 
-	const csvCell = (text: string) => `"${decode(text).replace(/"/g, '""')}"`;
+	// Decode HTML entities outside code spans, escape double quotes, and wrap in
+	// double quotes. A code span is literal, so what is written inside one stays
+	// exactly as written -- decoding the entities in a path would rename it.
+	const csvCell = (cell: any) => {
+		const cells = (cell.tokens ?? []).map((inner: any) =>
+			inner.type === 'codespan' ? inner.text : decode(inner.text ?? '')
+		);
+		return `"${cells.join('').replace(/"/g, '""')}"`;
+	};
 
 	const exportCSV = () => {
-		const headerRow = header.map((cell: any) => csvCell(cell.text));
+		const headerRow = header.map(csvCell);
 		// Export what is on screen, sort and all, so the file matches the table.
-		const bodyRows = rowOrder.map((index: number) =>
-			(rows[index] ?? []).map((cell: any) =>
-				csvCell((cell.tokens ?? []).map((inner: any) => inner.text).join(''))
-			)
-		);
+		const bodyRows = rowOrder.map((index: number) => (rows[index] ?? []).map(csvCell));
 
 		const csv = [headerRow, ...bodyRows].map((row) => row.join(',')).join('\n');
 		// The BOM is what makes Excel read the file as UTF-8.
@@ -223,10 +227,11 @@
 	</div>
 
 	<div
-		class="pointer-events-none absolute top-1.5 right-1.5 z-20 flex gap-0.5 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100"
+		class="pointer-events-none absolute top-1.5 end-1.5 z-20 flex gap-0.5 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100"
 	>
 		<Tooltip content={$i18n.t('Copy')}>
 			<button
+				aria-label={$i18n.t('Copy')}
 				class="rounded-lg bg-white/80 p-1 text-gray-600 backdrop-blur-sm transition hover:text-gray-900 dark:bg-gray-900/80 dark:text-gray-300 dark:hover:text-white"
 				on:click={(e) => {
 					e.stopPropagation();
@@ -239,6 +244,7 @@
 
 		<Tooltip content={$i18n.t('Export to CSV')}>
 			<button
+				aria-label={$i18n.t('Export to CSV')}
 				class="rounded-lg bg-white/80 p-1 text-gray-600 backdrop-blur-sm transition hover:text-gray-900 dark:bg-gray-900/80 dark:text-gray-300 dark:hover:text-white"
 				on:click={(e) => {
 					e.stopPropagation();
