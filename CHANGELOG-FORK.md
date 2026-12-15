@@ -13,6 +13,27 @@ Releases are produced by the `Fork · Release` workflow, which writes this file.
 
 <!-- fork-release: new entries are inserted directly below this line -->
 
+## [0.14.0-ogm.1] - 2026-12-15
+
+Built on Open WebUI `0.14.0` (`upstream/dev` at `43d750e34`), fork commit `222feccdb`.
+
+Upstream: 3403 commit(s) merged from open-webui/open-webui, 0.11.4 to 0.14.0.
+
+### Fixed
+
+- The model selector opens again (2334b6e94)
+- **migrations:** repair reparented head so existing installs apply upstream migrations (946aae1cc)
+
+### Changed
+
+- Context compaction honours its own config semantics (0cf6dc09b)
+- Voluntary two-factor on upstream's MFA rails (a0d5af220)
+- The note tools the prompts name are the ones that exist (d7dba814c)
+- Tool rows say what the call was, and what an edit changed (3626f88a8)
+- The flat layout shows what the folded one learned (4cf59cd18)
+- Folded steps keep what top-level steps keep, and a table exports code as code (a37ec63ab)
+- The files tab browses MCP filesystem servers again (9c7d385a1)
+- Search marks the setting it found, and the chip row keeps fitting (222feccdb)
 ## [0.11.4-ogm.1] - 2026-09-24
 
 Built on Open WebUI `0.11.4` (`upstream/dev` at `bbfa876af`), fork commit `7a6c67f49`.
