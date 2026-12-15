@@ -31,7 +31,7 @@ import { DEFAULT_STEP_LAYOUT, groupToolBursts, type StepLayout } from './stepLay
  */
 type Token = {
 	type?: string;
-	attributes?: { type?: string };
+	attributes?: { type?: string; hidden?: string; status?: string };
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	[key: string]: any;
 };
@@ -70,6 +70,24 @@ export const isToolStepToken = (token: Token): boolean =>
 export const isSpacingToken = (token: Token): boolean => token.type === 'space';
 
 /**
+ * Whether a token renders at the run level at all.
+ *
+ * List items draw their own task checkbox, so a bare checkbox token
+ * would draw it twice. A tool call marked hidden is accounted for by
+ * the group summary that replaced it; one still waiting on the reader
+ * stays visible whatever it is marked.
+ */
+const isVisibleToken = (token: Token): boolean => {
+	if (token?.type === 'checkbox') return false;
+	return !(
+		token?.type === 'details' &&
+		token?.attributes?.type === 'tool_calls' &&
+		token?.attributes?.hidden === 'true' &&
+		!['pending', 'queued', 'requires_approval'].includes(token?.attributes?.status ?? '')
+	);
+};
+
+/**
  * Turn a flat token list into one where a whole run of tool activity is a
  * single item.
  *
@@ -88,16 +106,18 @@ export const getDisplayTokens = (
 	tokenList: Token[] = [],
 	layout: StepLayout = DEFAULT_STEP_LAYOUT
 ): DisplayToken[] => {
+	const visible = tokenList.filter(isVisibleToken);
+
 	if (layout.inline) {
-		return getInlineDisplayTokens(tokenList, layout.groupTools);
+		return getInlineDisplayTokens(visible, layout.groupTools);
 	}
 
 	const display: DisplayToken[] = [];
 	let index = 0;
 
-	while (index < tokenList.length) {
-		if (!isGroupableDetailToken(tokenList[index])) {
-			display.push(tokenList[index]);
+	while (index < visible.length) {
+		if (!isGroupableDetailToken(visible[index])) {
+			display.push(visible[index]);
 			index += 1;
 			continue;
 		}
@@ -109,8 +129,8 @@ export const getDisplayTokens = (
 		let pending: Token[] = [];
 		let cursor = index;
 
-		while (cursor < tokenList.length) {
-			const token = tokenList[cursor];
+		while (cursor < visible.length) {
+			const token = visible[cursor];
 			if (isGroupableDetailToken(token)) {
 				group.push(...pending, token);
 				pending = [];

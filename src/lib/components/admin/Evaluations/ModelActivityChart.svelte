@@ -57,9 +57,9 @@
 		const labels = chartData.map((h) => {
 			const date = new Date('startDate' in h ? h.startDate : h.date);
 			if (aggregateWeekly) {
-				return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+				return date.toLocaleDateString($i18n.language, { month: 'short', day: 'numeric' });
 			}
-			return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+			return date.toLocaleDateString($i18n.language, { month: 'short', day: 'numeric' });
 		});
 
 		// Diverging chart: wins go UP (positive), losses go DOWN (negative)
@@ -166,7 +166,7 @@
 		});
 	};
 
-	$: if (chartCanvas && history.length && !loading && aggregateWeekly !== undefined) {
+	$: if (chartCanvas && history.length && !loading && aggregateWeekly !== undefined && $i18n) {
 		createChart();
 	}
 
@@ -184,7 +184,7 @@
 			<Spinner className="size-5" />
 		</div>
 	{:else if !history.length || history.every((h) => h.won === 0 && h.lost === 0)}
-		<div class="flex items-center justify-center h-40 text-gray-500 text-sm">
+		<div class="flex items-center justify-center h-40 text-base-500 text-sm">
 			{$i18n.t('No activity data')}
 		</div>
 	{:else}

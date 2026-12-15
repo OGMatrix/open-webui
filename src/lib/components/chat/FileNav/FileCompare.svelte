@@ -1,26 +1,28 @@
 <script lang="ts">
+	import type { MachineTarget } from '$lib/apis/machines';
+	export let target: MachineTarget;
 	import { getContext, onMount, onDestroy } from 'svelte';
 	import type { Readable } from 'svelte/store';
 	import type { i18n as I18n } from 'i18next';
-	import { compareFiles, type TerminalComparison, type TerminalDiffLine } from '$lib/apis/terminal';
+	import { compareFiles, type MachineComparison, type MachineDiffLine } from '$lib/apis/machines';
 	import Icon from './Icon.svelte';
 	import Spinner from '../../common/Spinner.svelte';
 	import Tooltip from '../../common/Tooltip.svelte';
 	import Dropdown from '../../common/Dropdown.svelte';
 	import DropdownMenu from '../../common/DropdownMenu.svelte';
 
-	export let baseUrl: string;
-	export let apiKey: string;
-	export let chatId: string | null = null;
 	export let paths: [string, string];
-	export let onBack: () => void;
+	export let onClose: () => void;
 
 	const i18n = getContext<Readable<I18n>>('i18n');
 	let original = paths[0];
+	// Preserve the previous comparison labels in the translation catalogs.
+	// $i18n.t('Revised');
+	// $i18n.t('Extracted text lines');
 	let revised = paths[1];
 	let mode: 'unified' | 'split' = 'unified';
 	let ignoreWhitespace = false;
-	let result: TerminalComparison | null = null;
+	let result: MachineComparison | null = null;
 	let loading = true;
 	let error = '';
 	let controller: AbortController | null = null;
@@ -37,10 +39,8 @@
 		result = null;
 		try {
 			const response = await compareFiles(
-				baseUrl,
-				apiKey,
+				target,
 				{ original, revised, ignore_whitespace: ignoreWhitespace },
-				chatId ?? undefined,
 				request.signal
 			);
 			if (!request.signal.aborted) result = response;
@@ -70,8 +70,8 @@
 		void run();
 	}
 
-	function splitRows(lines: TerminalDiffLine[]) {
-		const rows: { original: TerminalDiffLine | null; revised: TerminalDiffLine | null }[] = [];
+	function splitRows(lines: MachineDiffLine[]) {
+		const rows: { original: MachineDiffLine | null; revised: MachineDiffLine | null }[] = [];
 		let index = 0;
 		while (index < lines.length) {
 			if (lines[index].type === 'context') {
@@ -86,8 +86,8 @@
 				});
 				continue;
 			}
-			const removed: TerminalDiffLine[] = [];
-			const added: TerminalDiffLine[] = [];
+			const removed: MachineDiffLine[] = [];
+			const added: MachineDiffLine[] = [];
 			while (index < lines.length && lines[index].type !== 'context') {
 				const line = lines[index++];
 				(line.type === 'removed' ? removed : added).push(line);
@@ -121,26 +121,16 @@
 />
 
 <div
-	class="flex h-full min-h-0 flex-col text-[0.75em] font-normal text-gray-600 dark:text-gray-400"
+	class="flex h-full min-h-0 flex-col text-xs font-normal text-base-600 dark:text-base-400"
 	aria-label={$i18n.t('Compare')}
 >
-	<div
-		class="m-0 flex shrink-0 items-center gap-1 border-b border-gray-50 px-1 pt-0 pb-1.5 dark:border-gray-850/30"
-	>
-		<div class="flex shrink-0 items-center gap-0.5 px-1">
-			<Tooltip content={$i18n.t('Back')}>
-				<button
-					class="flex h-5 min-w-6 shrink-0 items-center justify-center rounded px-1.5 text-gray-400 transition-colors duration-100 hover:text-gray-600 dark:text-gray-500 dark:hover:text-gray-300"
-					on:click|stopPropagation={onBack}
-					aria-label={$i18n.t('Back')}
-					><Icon name="chevron-left" size={11} strokeWidth={1.5} /></button
-				>
-			</Tooltip>
-		</div>
-		<span class="min-w-0 flex-1 truncate font-normal">{$i18n.t('Compare')}</span>
+	<div class="flex shrink-0 flex-wrap items-center gap-3 px-5 pt-4 pb-2">
+		<h2 class="min-w-0 flex-1 font-medium text-base-900 dark:text-base-100">
+			{$i18n.t('Compare files')}
+		</h2>
 		<Tooltip content={$i18n.t('Swap')}>
 			<button
-				class="flex h-5 w-5 shrink-0 items-center justify-center rounded text-gray-400 transition-colors duration-100 hover:text-gray-600 dark:text-gray-500 dark:hover:text-gray-300"
+				class="flex h-5 w-5 shrink-0 items-center justify-center rounded text-base-400 transition-colors duration-100 hover:text-base-600 dark:text-base-500 dark:hover:text-base-300"
 				on:click={() => {
 					[original, revised] = [revised, original];
 					void run();
@@ -150,7 +140,7 @@
 		</Tooltip>
 		<Tooltip content={$i18n.t('Refresh')}>
 			<button
-				class="flex h-5 w-5 shrink-0 items-center justify-center rounded text-gray-400 transition-colors duration-100 hover:text-gray-600 dark:text-gray-500 dark:hover:text-gray-300"
+				class="flex h-5 w-5 shrink-0 items-center justify-center rounded text-base-400 transition-colors duration-100 hover:text-base-600 dark:text-base-500 dark:hover:text-base-300"
 				on:click={run}
 				disabled={loading}
 				aria-label={$i18n.t('Refresh')}
@@ -165,7 +155,7 @@
 		<Dropdown bind:this={menu} bind:show={menuOpen} align="end" sideOffset={4}>
 			<Tooltip content={$i18n.t('Diff settings')}>
 				<button
-					class="flex h-5 w-5 shrink-0 items-center justify-center rounded text-gray-400 transition-colors duration-100 hover:text-gray-600 dark:text-gray-500 dark:hover:text-gray-300"
+					class="flex h-5 w-5 shrink-0 items-center justify-center rounded text-base-400 transition-colors duration-100 hover:text-base-600 dark:text-base-500 dark:hover:text-base-300"
 					aria-label={$i18n.t('Diff settings')}
 					><Icon
 						name={mode === 'unified' ? 'list' : 'split-horizontal'}
@@ -188,13 +178,13 @@
 								size={12}
 								strokeWidth={1.4}
 							/>
-							<span class="flex-1 text-left"
-								>{$i18n.t(value === 'unified' ? 'Unified' : 'Split')}</span
+							<span class="flex-1 text-start"
+								>{value === 'unified' ? $i18n.t('Unified') : $i18n.t('Split')}</span
 							>
 							{#if mode === value}<Icon name="check" size={12} strokeWidth={1.4} />{/if}
 						</button>
 					{/each}
-					<hr class="border-gray-100 dark:border-gray-800" />
+					<hr class="border-base-100 dark:border-base-800" />
 					<button
 						type="button"
 						class="select-none font-normal transition"
@@ -204,33 +194,38 @@
 							whitespaceChanged();
 						}}
 					>
-						<span class="flex-1 text-left">{$i18n.t('Hide whitespace')}</span>
+						<span class="flex-1 text-start">{$i18n.t('Hide whitespace')}</span>
 						{#if ignoreWhitespace}<Icon name="check" size={12} strokeWidth={1.4} />{/if}
 					</button>
 				</DropdownMenu>
 			</div>
 		</Dropdown>
+		<button
+			type="button"
+			class="shrink-0 text-base-500 hover:text-base-900 dark:hover:text-base-0"
+			on:click|stopPropagation={onClose}
+			aria-label={$i18n.t('Close')}><Icon name="xmark" size={16} /></button
+		>
 	</div>
-	<div class="grid shrink-0 grid-cols-2 border-b border-black/5 dark:border-white/5">
-		{#each [{ label: 'Original', path: original }, { label: 'Revised', path: revised }] as file}
-			<div class="min-w-0 px-3 py-2" title={file.path}>
-				<div class="text-[0.916667em] text-gray-400 dark:text-gray-500">{$i18n.t(file.label)}</div>
-				<div class="truncate font-normal text-gray-700 dark:text-gray-300">{name(file.path)}</div>
-			</div>
+	<div class="grid shrink-0 grid-cols-2 border-b border-base-1000/5 dark:border-base-0/5">
+		{#each [original, revised] as path}
+			<Tooltip content={path} allowHTML={false} className="min-w-0 px-3 py-2">
+				<div class="truncate font-normal text-base-700 dark:text-base-300">{name(path)}</div>
+			</Tooltip>
 		{/each}
 	</div>
 	{#if loading}
-		<div class="flex items-center gap-2 p-4" role="status">
+		<div class="flex flex-1 items-center justify-center gap-2 p-4 text-center" role="status">
 			<Spinner className="size-3" />{$i18n.t('Extracting text and comparing…')}
 		</div>
 	{:else if error}
-		<div class="p-4" role="alert">
+		<div class="flex flex-1 flex-col items-center justify-center p-4 text-center" role="alert">
 			<p class="break-words">{error}</p>
 			<button class="control mt-2" on:click={run}>{$i18n.t('Retry')}</button>
 		</div>
 	{:else if result}
 		<div
-			class="flex shrink-0 items-center gap-2 border-b border-black/5 px-3 py-1 dark:border-white/5"
+			class="flex shrink-0 items-center gap-2 border-b border-base-1000/5 px-3 py-1 dark:border-base-0/5"
 			aria-live="polite"
 		>
 			<span
@@ -239,14 +234,24 @@
 				>+{result.additions}</span
 			>
 			<span
-				class="text-red-500 dark:text-red-400"
+				class="text-base-500 dark:text-base-400"
 				aria-label={$i18n.t('{{count}} removed lines', { count: result.deletions })}
 				>−{result.deletions}</span
 			>
-			<span class="ml-auto text-[0.916667em] text-gray-400">{$i18n.t('Extracted text lines')}</span>
+			<span class="ms-auto text-[11px] text-base-400">
+				<Tooltip
+					content={[
+						...new Set([...(result.original.notices ?? []), ...(result.revised.notices ?? [])])
+					].join('\n')}
+				>
+					<button type="button" class="cursor-help">{$i18n.t('Text only')}</button>
+				</Tooltip>
+			</span>
 		</div>
 		{#if result.hunks.length === 0}
-			<p class="p-4" role="status">{$i18n.t('No text differences')}</p>
+			<p class="flex flex-1 items-center justify-center p-4 text-center" role="status">
+				{$i18n.t('No text differences')}
+			</p>
 		{:else}
 			<!-- Keyboard focus lets users scroll long comparisons without a pointer. -->
 			<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -259,7 +264,7 @@
 				<div class="diff-content" class:split={mode === 'split'}>
 					{#each result.hunks as hunk}
 						<div
-							class="hunk-header select-none bg-black/[0.025] px-3 text-gray-400 dark:bg-white/[0.025] dark:text-gray-600"
+							class="hunk-header select-none bg-base-1000/[0.025] px-3 text-base-400 dark:bg-base-0/[0.025] dark:text-base-600"
 						>
 							{hunk.header}
 						</div>
@@ -334,7 +339,7 @@
 	}
 	.diff-scroll {
 		font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-		font-size: 0.916667em;
+		font-size: 0.75rem;
 		line-height: 1.636364;
 	}
 	.diff-content {
@@ -364,7 +369,7 @@
 	}
 	.number {
 		user-select: none;
-		color: var(--color-gray-400);
+		color: var(--color-base-400);
 		padding: 0 0.5rem;
 		text-align: right;
 		border-right: 1px solid rgb(0 0 0 / 0.05);
@@ -389,7 +394,7 @@
 	}
 	.removed {
 		background-color: var(--color-red-100);
-		color: var(--color-red-900);
+		color: var(--color-base-600);
 		background-image: repeating-linear-gradient(
 			-45deg,
 			#ef4444 0,
@@ -405,7 +410,7 @@
 		color: var(--color-green-600);
 	}
 	.removed .marker {
-		color: var(--color-red-500);
+		color: var(--color-base-500);
 	}
 	.added .changed {
 		background: rgb(22 163 74 / 0.38);
@@ -422,16 +427,16 @@
 	}
 	:global(.dark) .removed {
 		background-color: color-mix(in oklab, var(--color-red-500) 15%, transparent);
-		color: var(--color-red-300);
+		color: var(--color-base-400);
 	}
 	:global(.dark) .added .marker {
 		color: var(--color-green-400);
 	}
 	:global(.dark) .removed .marker {
-		color: var(--color-red-400);
+		color: var(--color-base-400);
 	}
 	:global(.dark) .number {
-		color: var(--color-gray-600);
+		color: var(--color-base-600);
 		border-color: rgb(255 255 255 / 0.04);
 	}
 	:global(.dark) .split-cell + .split-cell {

@@ -14,6 +14,7 @@ export const OLLAMA_API_BASE_URL = `${WEBUI_BASE_URL}/ollama`;
 export const OPENAI_API_BASE_URL = `${WEBUI_BASE_URL}/openai`;
 export const AUDIO_API_BASE_URL = `${WEBUI_BASE_URL}/api/v1/audio`;
 export const IMAGES_API_BASE_URL = `${WEBUI_BASE_URL}/api/v1/images`;
+export const VIDEOS_API_BASE_URL = `${WEBUI_BASE_URL}/api/v1/videos`;
 export const RETRIEVAL_API_BASE_URL = `${WEBUI_BASE_URL}/api/v1/retrieval`;
 
 export const COMMUNITY_ORIGINS = [
@@ -26,6 +27,7 @@ export const COMMUNITY_ORIGINS = [
 // was built here keep its word across every release.
 export const WEBUI_VERSION = APP_VERSION;
 export const WEBUI_BUILD_HASH = APP_BUILD_HASH;
+export const WEBUI_BUILD_CHANNEL = APP_BUILD_CHANNEL;
 export const REQUIRED_OLLAMA_VERSION = '0.1.16';
 
 export const SUPPORTED_FILE_TYPE = [
@@ -113,11 +115,12 @@ export const SUPPORTED_FILE_EXTENSIONS = [
 ];
 
 export const DEFAULT_CAPABILITIES = {
-	file_context: true,
+	file_context: undefined as boolean | undefined,
 	vision: true,
 	file_upload: true,
 	web_search: true,
 	image_generation: true,
+	video_generation: true,
 	code_interpreter: true,
 	terminal: true,
 	citations: true,
@@ -126,6 +129,9 @@ export const DEFAULT_CAPABILITIES = {
 	reasoning: undefined,
 	usage: undefined,
 	memory: true,
+	follow_up_generation: true,
+	title_generation: true,
+	tags_generation: true,
 	builtin_tools: true
 };
 

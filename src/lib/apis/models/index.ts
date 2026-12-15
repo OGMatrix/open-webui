@@ -15,10 +15,13 @@ export const getModelItems = async (
 	token: string = '',
 	query,
 	viewOption,
-	selectedTag,
+	tags: string[] | null,
 	orderBy,
 	direction,
-	page
+	page,
+	signal?: AbortSignal,
+	ownerIds: string[] = [],
+	permission: string | null = null
 ) => {
 	let error = null;
 
@@ -29,8 +32,11 @@ export const getModelItems = async (
 	if (viewOption) {
 		searchParams.append('view_option', viewOption);
 	}
-	if (selectedTag) {
-		searchParams.append('tag', selectedTag);
+	// An empty tag means untagged.
+	for (const tag of tags ?? []) searchParams.append('tag', tag);
+	for (const owner of ownerIds) searchParams.append('owner_ids', owner);
+	if (permission) {
+		searchParams.append('permission', permission);
 	}
 	if (orderBy) {
 		searchParams.append('order_by', orderBy);
@@ -44,6 +50,7 @@ export const getModelItems = async (
 
 	const res = await fetch(`${WEBUI_API_BASE_URL}/models/list?${searchParams.toString()}`, {
 		method: 'GET',
+		signal,
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
@@ -58,6 +65,7 @@ export const getModelItems = async (
 			return json;
 		})
 		.catch((err) => {
+			if (signal?.aborted) return null;
 			error = err;
 			console.error(err);
 			return null;
@@ -90,6 +98,34 @@ export const getModelTags = async (token: string = '') => {
 		})
 		.catch((err) => {
 			error = err;
+			console.error(err);
+			return null;
+		});
+
+	if (error) {
+		throw error;
+	}
+
+	return res;
+};
+
+export const getModelOwners = async (token: string) => {
+	let error = null;
+
+	const res = await fetch(`${WEBUI_API_BASE_URL}/models/owners`, {
+		method: 'GET',
+		headers: {
+			Accept: 'application/json',
+			'Content-Type': 'application/json',
+			authorization: `Bearer ${token}`
+		}
+	})
+		.then(async (res) => {
+			if (!res.ok) throw await res.json();
+			return res.json();
+		})
+		.catch((err) => {
+			error = err.detail;
 			console.error(err);
 			return null;
 		});
@@ -211,8 +247,18 @@ export const getBaseModels = async (token: string = '', tag: string = '') => {
 export const createNewModel = async (token: string, model: object) => {
 	let error = null;
 
-	const { id, base_model_id, name, meta, params, access_grants, is_active } = model as any;
-	const payload = { id, base_model_id, name, meta, params, access_grants, is_active };
+	const { id, base_model_id, name, meta, params, access_grants, is_active, commit_message } =
+		model as any;
+	const payload = {
+		id,
+		base_model_id,
+		name,
+		meta,
+		params,
+		access_grants,
+		is_active,
+		commit_message
+	};
 
 	const res = await fetch(`${WEBUI_API_BASE_URL}/models/create`, {
 		method: 'POST',
@@ -313,8 +359,16 @@ export const toggleModelById = async (token: string, id: string) => {
 export const updateModelById = async (token: string, id: string, model: object) => {
 	let error = null;
 
-	const { base_model_id, name, meta, params, access_grants, is_active } = model as any;
-	const payload = { id, base_model_id, name, meta, params, access_grants, is_active };
+	const { base_model_id, name, meta, params, is_active, commit_message } = model as any;
+	const payload = {
+		id,
+		base_model_id,
+		name,
+		meta,
+		params,
+		is_active,
+		commit_message
+	};
 
 	const res = await fetch(`${WEBUI_API_BASE_URL}/models/model/update`, {
 		method: 'POST',
@@ -443,4 +497,76 @@ export const deleteAllModels = async (token: string) => {
 	}
 
 	return res;
+};
+
+export type ModelHistoryEntry = {
+	id: string;
+	model_id: string;
+	parent_id: string | null;
+	user_id: string;
+	commit_message: string | null;
+	created_at: number;
+	user?: { name: string } | null;
+};
+
+export type ModelSnapshot = {
+	name: string;
+	base_model_id: string | null;
+	params: Record<string, any>;
+	meta: Record<string, any>;
+};
+
+export const getModelHistory = async (
+	token: string,
+	id: string,
+	page = 1
+): Promise<ModelHistoryEntry[]> => {
+	const response = await fetch(
+		`${WEBUI_API_BASE_URL}/models/model/history?${new URLSearchParams({ id, page: String(page) })}`,
+		{
+			headers: { authorization: `Bearer ${token}` }
+		}
+	);
+	if (!response.ok) throw await response.json();
+	return response.json();
+};
+
+export const getModelHistoryEntry = async (
+	token: string,
+	id: string,
+	versionId: string
+): Promise<ModelHistoryEntry & { snapshot: ModelSnapshot }> => {
+	const response = await fetch(
+		`${WEBUI_API_BASE_URL}/models/model/history/${encodeURIComponent(versionId)}?${new URLSearchParams({ id })}`,
+		{
+			headers: { authorization: `Bearer ${token}` }
+		}
+	);
+	if (!response.ok) throw await response.json();
+	return response.json();
+};
+
+export const deleteModelHistoryVersion = async (token: string, id: string, versionId: string) => {
+	const response = await fetch(
+		`${WEBUI_API_BASE_URL}/models/model/history/${encodeURIComponent(versionId)}?${new URLSearchParams({ id })}`,
+		{
+			method: 'DELETE',
+			headers: { authorization: `Bearer ${token}` }
+		}
+	);
+	if (!response.ok) throw await response.json();
+	return response.json();
+};
+
+export const setProductionModelVersion = async (token: string, id: string, versionId: string) => {
+	const response = await fetch(
+		`${WEBUI_API_BASE_URL}/models/model/update/version?${new URLSearchParams({ id })}`,
+		{
+			method: 'POST',
+			headers: { authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+			body: JSON.stringify({ version_id: versionId })
+		}
+	);
+	if (!response.ok) throw await response.json();
+	return response.json();
 };

@@ -331,6 +331,8 @@ async def call(url: str, headers: dict | None, tool_name: str, arguments: dict) 
     client = MCPClient()
     try:
         await client.connect(url, headers=headers)
-        return await client.call_tool_result(tool_name, arguments)
+        # call_tool_raw returns the whole result dict, which is what the
+        # filesystem browser needs to understand structured answers.
+        return await client.call_tool_raw(tool_name, arguments)
     finally:
         await client.disconnect()

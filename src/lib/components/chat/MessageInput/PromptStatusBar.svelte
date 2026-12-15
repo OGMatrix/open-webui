@@ -6,7 +6,7 @@
 
 	import { formatTokenCount } from '$lib/utils/tokenUsage';
 	import ArchiveBox from '$lib/components/icons/ArchiveBox.svelte';
-	import TaskList from '../Messages/ResponseMessage/TaskList.svelte';
+	import TodoList from '../Messages/ResponseMessage/TodoList.svelte';
 
 	const i18n: Writable<i18nType> = getContext('i18n');
 
@@ -20,8 +20,8 @@
 	 * is the state of the thing being talked to, and it stays put while the
 	 * messages above it scroll.
 	 */
-	export let tasks: { id: string; content: string; status: string }[] = [];
-	export let showTasks = false;
+	export let todos: { id: string; content: string; status: string }[] = [];
+	export let showTodos = false;
 
 	/** Tokens in the window now, and the count at which compaction fires. */
 	export let tokens = 0;
@@ -29,7 +29,7 @@
 	/** True while a compaction is actually running. */
 	export let compacting = false;
 
-	$: hasTasks = showTasks && tasks.length > 0 && tasks.some((task) => task?.status !== 'completed');
+	$: hasTodos = showTodos && todos.length > 0 && todos.some((todo) => todo?.status !== 'completed');
 
 	// Only worth saying once it is close. Before that it is noise on every turn,
 	// and the meter in the input already carries the number.
@@ -43,7 +43,7 @@
 	$: remaining = approaching ? Math.max(0, (compactAt as number) - tokens) : 0;
 	$: share = compactAt && compactAt > 0 ? Math.min(100, Math.round((tokens / compactAt) * 100)) : 0;
 
-	$: visible = hasTasks || approaching || compacting;
+	$: visible = hasTodos || approaching || compacting;
 </script>
 
 {#if visible}
@@ -77,11 +77,11 @@
 				</div>
 			{/if}
 
-			{#if hasTasks}
-				<!-- TaskList brings its own header and collapse; a second one here
+			{#if hasTodos}
+				<!-- TodoList brings its own header and collapse; a second one here
 					 would be two controls competing for the same job. -->
 				<div class="max-h-[30vh] overflow-y-auto">
-					<TaskList {tasks} className="" />
+					<TodoList {todos} />
 				</div>
 			{/if}
 		</div>

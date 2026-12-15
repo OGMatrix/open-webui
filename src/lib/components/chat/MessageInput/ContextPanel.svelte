@@ -32,6 +32,17 @@
 	 * three disagree often enough that a bare number invites doubt.
 	 */
 	export let windowSource: 'server' | 'model' | 'setting' | null = null;
+	/**
+	 * Where the context's tokens went, when that is known: system prompt,
+	 * tools, summary, conversation. Rendered as a segmented bar in place of
+	 * the single-colour one.
+	 */
+	export let breakdown: {
+		system: number;
+		tools: number;
+		summary: number;
+		conversation: number;
+	} | null = null;
 
 	let showDetails = false;
 
@@ -44,6 +55,34 @@
 	// which is the one number that says how much has to go.
 	$: over = hasThreshold ? Math.max(0, tokens - (threshold as number)) : 0;
 	$: remaining = hasThreshold ? Math.max(0, (threshold as number) - tokens) : 0;
+
+	// The same four parts and colours the status panel used to show: the bar
+	// says where the window went, the legend says how much each part took.
+	$: segments = breakdown
+		? [
+			{
+				tokens: breakdown.system,
+				label: $i18n.t('System prompt'),
+				color: 'bg-amber-400/80'
+			},
+			{
+				tokens: breakdown.tools,
+				label: $i18n.t('Tools'),
+				color: 'bg-orange-400/80'
+			},
+			{
+				tokens: breakdown.summary,
+				label: $i18n.t('Summary'),
+				color: 'bg-teal-400/80'
+			},
+			{
+				tokens: breakdown.conversation,
+				label: $i18n.t('Conversation'),
+				color: 'bg-blue-400/80'
+			}
+		].filter((segment) => segment.tokens > 0)
+		: [];
+	$: segmentTotal = segments.reduce((sum, segment) => sum + segment.tokens, 0);
 
 	// The bar earns attention only as the window actually fills.
 	$: barTone = over
@@ -89,13 +128,45 @@
 		</span>
 	</div>
 
-	{#if hasThreshold}
+	{#if segments.length}
 		<div class="mt-1.5 h-1 overflow-hidden rounded-full bg-gray-100 dark:bg-white/10">
 			<div
-				class="h-full rounded-full transition-[width] duration-500 {barTone}"
-				style={`width: ${percent}%`}
-			></div>
+				class="flex h-full gap-px"
+				style={`width: ${hasThreshold ? Math.min(percent, 100) : 100}%`}
+			>
+				{#each segments as segment}
+					<div
+						class="h-full min-w-0.5 rounded-full {segment.color}"
+						style={`flex: ${segment.tokens / segmentTotal}`}
+					></div>
+				{/each}
+			</div>
 		</div>
+
+		<div class="mt-1.5 space-y-0.5">
+			{#each segments as segment}
+				<div class="flex items-center gap-1.5">
+					<span class="size-2 shrink-0 rounded-[2px] {segment.color}"></span>
+					<span class="min-w-0 flex-1 truncate text-gray-500 dark:text-gray-400">
+						{segment.label}
+					</span>
+					<span class="font-mono text-[0.625rem] text-gray-400 dark:text-gray-600">
+						{formatTokenCount(segment.tokens)}
+					</span>
+				</div>
+			{/each}
+		</div>
+	{/if}
+
+	{#if hasThreshold}
+		{#if !segments.length}
+			<div class="mt-1.5 h-1 overflow-hidden rounded-full bg-gray-100 dark:bg-white/10">
+				<div
+					class="h-full rounded-full transition-[width] duration-500 {barTone}"
+					style={`width: ${percent}%`}
+				></div>
+			</div>
+		{/if}
 
 		<div class="mt-1 flex items-baseline justify-between gap-3 text-gray-400 dark:text-gray-500">
 			<span class="tabular-nums"

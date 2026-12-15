@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from open_webui.config import RAG_EMBEDDING_CONTENT_PREFIX, RAG_EMBEDDING_QUERY_PREFIX
 from open_webui.constants import ERROR_MESSAGES
 from open_webui.events import EVENTS, publish_event
 from open_webui.internal.db import get_async_session
@@ -13,11 +11,14 @@ from open_webui.models.config import Config
 from open_webui.models.memories import Memories, MemoryModel
 from open_webui.models.users import Users
 from open_webui.retrieval.vector.async_client import ASYNC_VECTOR_DB_CLIENT
+from open_webui.routers.folders import check_folder_read_access
 from open_webui.utils.access_control import has_permission
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.memory import (
     clean_memory_content,
     clean_memory_path,
+    get_memory_folder,
+    is_folder_only,
     list_memory_path_groups,
     memory_vector_text,
     read_memory_path_rows,
@@ -47,11 +48,9 @@ async def check_memories_permission(user):
         )
 
 
-############################
-# GetMemories
+# Get Memories
 # Let what is remembered here spare someone the cost
 # of learning it twice.
-############################
 
 
 @router.get('/', response_model=list[MemoryModel])
@@ -65,15 +64,14 @@ async def get_memories(
     return await Memories.get_memories_by_user_id(user.id, db=db)
 
 
-############################
-# AddMemory
-############################
+# Add Memory
 
 
 class AddMemoryForm(BaseModel):
     content: str
     type: Literal['user', 'context'] = 'context'
     path: str | None = None
+    folder_id: str | None = None
 
 
 class MemoryUpdateModel(BaseModel):
@@ -122,6 +120,7 @@ def _memory_metadata(memory: MemoryModel) -> dict:
         'updated_at': memory.updated_at,
         'type': memory.type,
         'path': memory.path,
+        'folder_id': memory.folder_id,
     }
 
 
@@ -142,15 +141,11 @@ async def reindex_memory_vectors_for_user(
     if not memories:
         return 0
 
-    vectors = await asyncio.gather(
-        *[
-            request.app.state.EMBEDDING_FUNCTION(
-                memory_vector_text(memory.content, memory.path),
-                prefix=RAG_EMBEDDING_CONTENT_PREFIX,
-                user=user,
-            )
-            for memory in memories
-        ]
+    # One list call so batching and the concurrency limit apply.
+    vectors = await request.app.state.EMBEDDING_FUNCTION(
+        [memory_vector_text(memory.content, memory.path) for memory in memories],
+        prefix=await Config.get('rag.embedding_content_prefix'),
+        user=user,
     )
 
     await ASYNC_VECTOR_DB_CLIENT.upsert(
@@ -166,6 +161,12 @@ async def reindex_memory_vectors_for_user(
         ],
     )
     return len(memories)
+
+
+async def get_request_chat_memories(request: Request, user) -> list[MemoryModel]:
+    """The memories the chat making this request can see."""
+    folder = await get_memory_folder(user, getattr(request.state, 'metadata', None))
+    return await Memories.get_chat_memories(user.id, folder.id if folder else None, folder_only=is_folder_only(folder))
 
 
 async def upsert_memory_vectors_or_reindex(request: Request, user, items: list[dict]) -> None:
@@ -196,16 +197,22 @@ async def add_memory(
 
     content = clean_memory_content(form_data.content)
     path = clean_memory_path(form_data.path)
+    folder_id = None
+    if form_data.folder_id:
+        folder_id = (await check_folder_read_access(request, form_data.folder_id, user, None)).id
     memory = await Memories.insert_new_memory(
         user.id,
         content,
         memory_type=form_data.type,
         path=path,
         meta={'created_by': 'manual'},
+        folder_id=folder_id,
     )
 
     vector = await request.app.state.EMBEDDING_FUNCTION(
-        memory_vector_text(memory.content, memory.path), prefix=RAG_EMBEDDING_CONTENT_PREFIX, user=user
+        memory_vector_text(memory.content, memory.path),
+        prefix=await Config.get('rag.embedding_content_prefix'),
+        user=user,
     )
 
     await upsert_memory_vectors_or_reindex(
@@ -243,6 +250,10 @@ async def update_memories(
     metadata = getattr(request.state, 'metadata', {}) or {}
     model = metadata.get('model')
     source = form_data.source or 'tool'
+    folder = await get_memory_folder(user, metadata)
+    for operation in operations:
+        if operation.get('action') == 'add':
+            operation['folder_id'] = folder.id if folder else None
     for operation in operations:
         if operation.get('action') in {'add', 'replace', 'move'}:
             operation['meta'] = {
@@ -261,6 +272,7 @@ async def update_memories(
     delete_ids = []
     response = []
 
+    content_prefix = await Config.get('rag.embedding_content_prefix')
     for result in results:
         memory = result.get('memory')
         if isinstance(memory, MemoryModel):
@@ -268,7 +280,7 @@ async def update_memories(
             if result.get('status') in {'created', 'updated'}:
                 vector = await request.app.state.EMBEDDING_FUNCTION(
                     memory_vector_text(memory.content, memory.path),
-                    prefix=RAG_EMBEDDING_CONTENT_PREFIX,
+                    prefix=content_prefix,
                     user=user,
                 )
                 upsert_items.append(
@@ -319,9 +331,7 @@ async def update_memories(
     return response
 
 
-############################
-# QueryMemory
-############################
+# Query Memory
 
 
 class QueryMemoryForm(BaseModel):
@@ -335,17 +345,16 @@ async def query_memory(
     form_data: QueryMemoryForm,
     user=Depends(get_verified_user),
 ):
-    # NOTE: We intentionally do NOT use Depends(get_async_session) here.
-    # Database operations (get_memories_by_user_id) manage their own short-lived sessions.
-    # This prevents holding a connection during EMBEDDING_FUNCTION()
-    # which makes external embedding API calls (1-5+ seconds).
+    # Let DB helpers own short-lived sessions so remote calls and streams do not hold pool connections.
     await check_memories_permission(user)
 
     memories = await Memories.get_memories_by_user_id(user.id)
     if not memories:
         raise HTTPException(status_code=404, detail='No memories found for user')
 
-    vector = await request.app.state.EMBEDDING_FUNCTION(form_data.content, prefix=RAG_EMBEDDING_QUERY_PREFIX, user=user)
+    vector = await request.app.state.EMBEDDING_FUNCTION(
+        form_data.content, prefix=await Config.get('rag.embedding_query_prefix'), user=user
+    )
 
     results = await ASYNC_VECTOR_DB_CLIENT.search(
         collection_name=f'user-memory-{user.id}',
@@ -353,12 +362,7 @@ async def query_memory(
         limit=form_data.k,
     )
 
-    # Filter results by relevance threshold to avoid returning unrelated
-    # memories.  Vector similarity search always returns the top-K nearest
-    # neighbours even when they are completely irrelevant; applying the
-    # same RELEVANCE_THRESHOLD used by RAG ensures only genuinely matching
-    # memories are surfaced (distances are normalised to 0→1, higher is
-    # better).
+    # Apply the RAG relevance threshold; top-K results can include unrelated memories.
     relevance_threshold = await Config.get('rag.relevance_threshold', 0.0)
     if results and relevance_threshold > 0.0 and results.distances and results.distances[0]:
         from open_webui.retrieval.vector.main import SearchResult
@@ -390,12 +394,13 @@ async def query_memory(
 
 @router.post('/search', response_model=list[MemoryModel])
 async def search_memories(
+    request: Request,
     form_data: SearchMemoriesForm,
     user=Depends(get_verified_user),
 ):
     await check_memories_permission(user)
 
-    memories = await Memories.get_memories_by_user_id(user.id)
+    memories = await get_request_chat_memories(request, user)
     return search_memory_rows(
         memories,
         query=form_data.query,
@@ -408,12 +413,13 @@ async def search_memories(
 
 @router.post('/paths')
 async def list_memory_paths(
+    request: Request,
     form_data: ListMemoryPathsForm,
     user=Depends(get_verified_user),
 ):
     await check_memories_permission(user)
 
-    memories = await Memories.get_memories_by_user_id(user.id)
+    memories = await get_request_chat_memories(request, user)
     return list_memory_path_groups(
         memories,
         query=form_data.query or '',
@@ -424,12 +430,13 @@ async def list_memory_paths(
 
 @router.post('/path')
 async def read_memory_path(
+    request: Request,
     form_data: ReadMemoryPathForm,
     user=Depends(get_verified_user),
 ):
     await check_memories_permission(user)
 
-    memories = await Memories.get_memories_by_user_id(user.id)
+    memories = await get_request_chat_memories(request, user)
     result = read_memory_path_rows(
         memories,
         path=form_data.path,
@@ -443,14 +450,8 @@ async def read_memory_path(
     }
 
 
-############################
-# ReindexMemoryVectorDB
-############################
-@router.post('/reindex')
-async def reindex_memories_from_vector_db(
-    request: Request,
-    user=Depends(get_admin_user),
-):
+async def reindex_memory_vectors(request: Request, user, progress=None) -> dict:
+    """Rebuild every user's memory vectors; progress(done, total, failed) counts memories."""
     memories = await Memories.get_memories()
     memories = memories or []
     memories_by_user_id = {}
@@ -460,14 +461,22 @@ async def reindex_memories_from_vector_db(
     users_result = await Users.get_users()
     users = users_result.get('users', []) if users_result else []
     total_memories = 0
+    failed = 0
 
     for memory_user in users:
-        total_memories += await reindex_memory_vectors_for_user(
-            request,
-            memory_user.id,
-            memories=memories_by_user_id.get(memory_user.id, []),
-            user=memory_user,
-        )
+        user_memories = memories_by_user_id.get(memory_user.id, [])
+        try:
+            total_memories += await reindex_memory_vectors_for_user(
+                request,
+                memory_user.id,
+                memories=user_memories,
+                user=memory_user,
+            )
+        except Exception as e:
+            log.error(f'Error reindexing memories for user {memory_user.id}: {e}')
+            failed += len(user_memories)
+        if progress and user_memories:
+            await progress(total_memories + failed, len(memories), failed)
 
     await publish_event(
         request,
@@ -480,6 +489,15 @@ async def reindex_memories_from_vector_db(
     return {'status': True, 'total_users': len(users), 'total_memories': total_memories}
 
 
+# Reindex Memory Vector DB
+@router.post('/reindex')
+async def reindex_memories_from_vector_db(
+    request: Request,
+    user=Depends(get_admin_user),
+):
+    return await reindex_memory_vectors(request, user)
+
+
 @router.post('/reset', response_model=bool)
 async def reset_memory_from_vector_db(
     request: Request,
@@ -488,10 +506,9 @@ async def reset_memory_from_vector_db(
     """Reset user's memory vector embeddings.
 
     CRITICAL: We intentionally do NOT use Depends(get_async_session) here.
-    This endpoint generates embeddings for ALL user memories in parallel using
-    asyncio.gather(). A user with 100 memories would trigger 100 embedding API
-    calls simultaneously. With a session held, this could block a connection
-    for MINUTES, completely exhausting the connection pool.
+    This endpoint generates embeddings for ALL user memories. With a session
+    held, this could block a connection for MINUTES, completely exhausting the
+    connection pool.
     """
     await check_memories_permission(user)
 
@@ -508,9 +525,7 @@ async def reset_memory_from_vector_db(
     return True
 
 
-############################
-# DeleteMemoriesByUserId
-############################
+# Delete Memories By User Id
 
 
 @router.delete('/delete/user', response_model=bool)
@@ -540,9 +555,7 @@ async def delete_memory_by_user_id(
     return False
 
 
-############################
-# UpdateMemoryById
-############################
+# Update Memory By Id
 
 
 @router.post('/{memory_id}/update', response_model=MemoryModel | None)
@@ -552,10 +565,7 @@ async def update_memory_by_id(
     form_data: MemoryUpdateModel,
     user=Depends(get_verified_user),
 ):
-    # NOTE: We intentionally do NOT use Depends(get_async_session) here.
-    # Database operations (update_memory_by_id_and_user_id) manage their own
-    # short-lived sessions. This prevents holding a connection during
-    # EMBEDDING_FUNCTION() which makes external API calls (1-5+ seconds).
+    # Let DB helpers own short-lived sessions so remote calls and streams do not hold pool connections.
     await check_memories_permission(user)
 
     content = clean_memory_content(form_data.content) if form_data.content is not None else None
@@ -576,7 +586,9 @@ async def update_memory_by_id(
 
     if form_data.content is not None or form_data.path is not None:
         vector = await request.app.state.EMBEDDING_FUNCTION(
-            memory_vector_text(memory.content, memory.path), prefix=RAG_EMBEDDING_CONTENT_PREFIX, user=user
+            memory_vector_text(memory.content, memory.path),
+            prefix=await Config.get('rag.embedding_content_prefix'),
+            user=user,
         )
 
         await upsert_memory_vectors_or_reindex(
@@ -602,9 +614,7 @@ async def update_memory_by_id(
     return memory
 
 
-############################
-# DeleteMemoryById
-############################
+# Delete Memory By Id
 
 
 @router.delete('/{memory_id}', response_model=bool)

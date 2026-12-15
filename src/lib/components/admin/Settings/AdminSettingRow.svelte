@@ -13,19 +13,23 @@
      where "which switch belongs to which line" comes from. A band on hover
      ties the two ends together without moving anything. -->
 <div
-	class="setting-row -mx-2 flex items-center justify-between gap-4 rounded-lg px-2 py-1 transition-colors hover:bg-gray-50 dark:hover:bg-white/[0.03] {className}"
+	class="group/setting-row -mx-2 has-[button[id$=-control]:enabled]:[&_label]:cursor-pointer has-[button[id$=-control]:disabled]:[&_label]:cursor-not-allowed flex min-h-7 items-center justify-between gap-4 rounded-lg px-2 py-1 transition-colors hover:bg-gray-50 dark:hover:bg-white/[0.03] {className}"
 >
-	<div id={labelId} class="min-w-0 text-xs text-gray-600 dark:text-gray-400 {labelClassName}">
+	<label
+		for={`${labelId}-control`}
+		id={labelId}
+		class="min-w-0 text-xs text-base-800 transition-colors duration-150 group-hover/setting-row:text-base-900 group-focus-within/setting-row:text-base-900 dark:text-base-200 dark:group-hover/setting-row:text-white dark:group-focus-within/setting-row:text-white {labelClassName}"
+	>
 		<slot name="label">{label}</slot>
-	</div>
+	</label>
 
-	<div class="min-w-0">
+	<div class="min-w-0 max-w-full shrink-0">
 		<slot {labelId} />
 	</div>
 </div>
 
 {#if description}
-	<p class="-mt-0.5 mb-1 text-[0.6875rem] text-gray-400 dark:text-gray-600">
+	<p class="-mt-0.5 mb-1 text-[0.6875rem] text-base-500 dark:text-base-400">
 		{description}
 	</p>
 {/if}

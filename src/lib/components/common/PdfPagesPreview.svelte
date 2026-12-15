@@ -1,8 +1,10 @@
 <script lang="ts">
 	import { onDestroy, onMount, tick } from 'svelte';
-	import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.mjs?url';
+	import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.mjs?url';
 	import Spinner from './Spinner.svelte';
 	import PDFViewer from './PDFViewer.svelte';
+	import type { FileComment, CommentResult } from '$lib/utils/comments/types';
+	import type { TextQuoteSelector } from '$lib/utils/comments/highlights';
 
 	export let data: ArrayBuffer | Uint8Array | null = null;
 	export let currentSlide = 0;
@@ -11,12 +13,21 @@
 	export let singlePage = false;
 	export let itemLabel = 'Page';
 	export let listLabel = 'Pages';
+	export let onComments: ((result: CommentResult) => void) | null = null;
+	export let onCommentsError: (() => void) | null = null;
+	export let onCommentSelect: ((comment: FileComment) => void) | null = null;
+	export let selectedComment: FileComment | null = null;
+	export let sourceComments: FileComment[] | null = null;
+	export let highlightQuotes: TextQuoteSelector[] | null = null;
+	export let onQuoteHover: ((index: number | null, rect: DOMRect | null) => void) | null = null;
+	export let onAnchors: ((ids: string[]) => void) | null = null;
 
 	type PdfDocument = import('pdfjs-dist').PDFDocumentProxy;
 
 	let rootEl: HTMLDivElement;
 	let pdfViewerRef: PDFViewer;
 	let viewerData: ArrayBuffer | Uint8Array | null = null;
+	let loadedData: ArrayBuffer | Uint8Array | null = null;
 	let pageTarget: number | null = null;
 	let thumbsLoading = false;
 	let thumbnails: string[] = [];
@@ -32,6 +43,7 @@
 		pdfData instanceof Uint8Array ? pdfData.slice() : pdfData.slice(0);
 
 	const updateLayout = () => {
+		if (rootEl && !rootEl.clientWidth) return;
 		hideThumbs = (rootEl?.clientWidth ?? window.innerWidth) < 720;
 	};
 
@@ -63,11 +75,11 @@
 		thumbnails = [];
 
 		try {
-			const pdfjs = await import('pdfjs-dist');
+			const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
 			pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 			pdfDoc?.destroy();
-			pdfDoc = await pdfjs.getDocument({ data: pdfData }).promise;
+			pdfDoc = await pdfjs.getDocument({ data: pdfData, wasmUrl: '/wasm/' }).promise;
 
 			const rendered: string[] = [];
 			for (let i = 1; i <= pdfDoc.numPages; i++) {
@@ -84,6 +96,7 @@
 
 				await page.render({ canvas, canvasContext: ctx, viewport }).promise;
 				rendered.push(canvas.toDataURL('image/png'));
+				page.cleanup();
 			}
 
 			if (token === loadToken) thumbnails = rendered;
@@ -95,10 +108,12 @@
 		}
 	};
 
-	$: if (data) {
+	$: if (data && data !== loadedData) {
+		loadedData = data;
 		viewerData = copyPdfData(data);
 		void loadThumbnails(copyPdfData(data));
-	} else {
+	} else if (!data) {
+		loadedData = null;
 		viewerData = null;
 		thumbnails = [];
 	}
@@ -139,12 +154,12 @@
 	bind:this={rootEl}
 	class="relative grid {hideThumbs
 		? 'grid-cols-[minmax(0,1fr)]'
-		: 'grid-cols-[144px_minmax(0,1fr)]'} min-h-0 bg-transparent text-gray-900 dark:text-gray-100 {className}"
+		: 'grid-cols-[144px_minmax(0,1fr)]'} min-h-0 bg-transparent text-base-900 dark:text-base-100 {className}"
 >
 	<aside
 		class={hideThumbs
 			? 'hidden'
-			: 'thumbnail-sidebar overflow-y-auto px-2 pt-3 pb-16 border-r border-gray-50 dark:border-gray-850/30 bg-transparent'}
+			: 'thumbnail-sidebar overflow-y-auto px-2 pt-3 pb-16 border-r border-base-50 dark:border-base-850/30 bg-transparent'}
 		aria-label={listLabel}
 	>
 		{#if thumbsLoading && thumbnails.length === 0}
@@ -156,15 +171,15 @@
 				<button
 					use:trackThumbnail={index}
 					type="button"
-					class="grid grid-cols-[20px_minmax(0,1fr)] items-start gap-2 w-full mb-3 p-0 text-left text-gray-900 dark:text-gray-100"
+					class="grid grid-cols-[20px_minmax(0,1fr)] items-start gap-2 w-full mb-3 p-0 text-left text-base-900 dark:text-base-100"
 					on:click={() => selectPage(index)}
 					aria-label="{itemLabel} {index + 1}"
 					aria-current={safePage === index ? 'true' : undefined}
 				>
 					<span
 						class="pt-1.5 text-[0.6875rem] font-medium text-right {safePage === index
-							? 'text-gray-400 dark:text-gray-500'
-							: 'text-gray-300/70 dark:text-gray-700'}">{index + 1}</span
+							? 'text-base-400 dark:text-base-500'
+							: 'text-base-300/70 dark:text-base-700'}">{index + 1}</span
 					>
 					<span
 						class="block overflow-hidden rounded-md bg-transparent {safePage === index
@@ -192,8 +207,18 @@
 				{singlePage}
 				{itemLabel}
 				onPageChange={handlePageChange}
+				{onComments}
+				{onCommentsError}
+				{onCommentSelect}
+				{selectedComment}
+				{sourceComments}
+				{highlightQuotes}
+				{onQuoteHover}
+				{onAnchors}
 				className="w-full h-full"
-			/>
+			>
+				<slot name="toolbar" slot="toolbar" />
+			</PDFViewer>
 		{:else}
 			<div class="flex h-full items-center justify-center">
 				<Spinner className="size-5" />
@@ -203,36 +228,37 @@
 </div>
 
 <style>
-	.thumbnail-sidebar {
+	:global(:where(html:not(.native-scrollbars))) .thumbnail-sidebar {
 		scrollbar-color: transparent transparent;
 	}
 
-	.thumbnail-sidebar:hover,
-	.thumbnail-sidebar:focus,
-	.thumbnail-sidebar:focus-within,
-	.thumbnail-sidebar:active {
-		scrollbar-color: rgba(215, 215, 215, 0.6) transparent;
+	:global(:where(html:not(.native-scrollbars))) .thumbnail-sidebar:hover,
+	:global(:where(html:not(.native-scrollbars))) .thumbnail-sidebar:focus,
+	:global(:where(html:not(.native-scrollbars))) .thumbnail-sidebar:focus-within,
+	:global(:where(html:not(.native-scrollbars))) .thumbnail-sidebar:active {
+		scrollbar-color: color-mix(in oklab, var(--color-base-300) 60%, transparent) transparent;
 	}
 
-	:global(.dark) .thumbnail-sidebar:hover,
-	:global(.dark) .thumbnail-sidebar:focus,
-	:global(.dark) .thumbnail-sidebar:focus-within,
-	:global(.dark) .thumbnail-sidebar:active {
-		scrollbar-color: rgba(67, 67, 67, 0.6) transparent;
+	:global(:where(html:not(.native-scrollbars)).dark) .thumbnail-sidebar:hover,
+	:global(:where(html:not(.native-scrollbars)).dark) .thumbnail-sidebar:focus,
+	:global(:where(html:not(.native-scrollbars)).dark) .thumbnail-sidebar:focus-within,
+	:global(:where(html:not(.native-scrollbars)).dark) .thumbnail-sidebar:active {
+		scrollbar-color: color-mix(in oklab, var(--color-base-700) 60%, transparent) transparent;
 	}
 
-	.thumbnail-sidebar::-webkit-scrollbar-thumb {
+	:global(:where(html:not(.native-scrollbars))) .thumbnail-sidebar::-webkit-scrollbar-thumb {
 		visibility: hidden;
 	}
 
-	.thumbnail-sidebar:hover::-webkit-scrollbar-thumb,
-	.thumbnail-sidebar:focus::-webkit-scrollbar-thumb,
-	.thumbnail-sidebar:focus-within::-webkit-scrollbar-thumb,
-	.thumbnail-sidebar:active::-webkit-scrollbar-thumb {
+	:global(:where(html:not(.native-scrollbars))) .thumbnail-sidebar:hover::-webkit-scrollbar-thumb,
+	:global(:where(html:not(.native-scrollbars))) .thumbnail-sidebar:focus::-webkit-scrollbar-thumb,
+	:global(:where(html:not(.native-scrollbars)))
+		.thumbnail-sidebar:focus-within::-webkit-scrollbar-thumb,
+	:global(:where(html:not(.native-scrollbars))) .thumbnail-sidebar:active::-webkit-scrollbar-thumb {
 		visibility: visible;
 	}
 
-	.thumbnail-sidebar::-webkit-scrollbar-corner {
+	:global(:where(html:not(.native-scrollbars))) .thumbnail-sidebar::-webkit-scrollbar-corner {
 		display: none;
 	}
 </style>

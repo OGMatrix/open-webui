@@ -155,6 +155,24 @@ class ElasticsearchClient(VectorDBBase):
         except Exception as e:
             return None
 
+    def list_collections(self) -> list[str]:
+        # Every collection shares the per-dimension indexes, so page through the distinct collection values
+        names, after = [], None
+        while True:
+            composite = {'size': 10000, 'sources': [{'collection': {'terms': {'field': 'collection'}}}]}
+            if after:
+                composite['after'] = after
+            result = self.client.search(
+                index=f'{self.index_prefix}*',
+                body={'size': 0, 'aggs': {'collections': {'composite': composite}}},
+            )
+            aggregation = (result.body.get('aggregations') or {}).get('collections') or {}
+            buckets = aggregation.get('buckets') or []
+            names.extend(bucket['key']['collection'] for bucket in buckets)
+            after = aggregation.get('after_key')
+            if not after or not buckets:
+                return names
+
     def delete_collection(self, collection_name: str):
         query = {'query': {'term': {'collection': collection_name}}}
         self.client.delete_by_query(index=f'{self.index_prefix}*', body=query)
@@ -200,9 +218,9 @@ class ElasticsearchClient(VectorDBBase):
         }
 
         for field, value in filter.items():
-            query_body['query']['bool']['filter'].append({'term': {field: value}})
+            query_body['query']['bool']['filter'].append({'term': {f'metadata.{field}': value}})
         query_body['query']['bool']['filter'].append({'term': {'collection': collection_name}})
-        size = limit if limit else 10
+        size = limit if limit else 10000
 
         try:
             result = self.client.search(

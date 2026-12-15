@@ -3,6 +3,7 @@
 	import { safeImageUrl } from '$lib/utils/safeImageUrl';
 
 	import { settings } from '$lib/stores';
+	import { getChatContext } from '$lib/components/chat/context';
 	import ImagePreview from './ImagePreview.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
 	import Photo from '$lib/components/icons/Photo.svelte';
@@ -21,6 +22,13 @@
 
 	/** Called when the image fails to load, e.g. its file has since been deleted. */
 	export let onError: () => void = () => {};
+
+	/** The area marked for an edit, shown tinted over the image. */
+	export let mask = '';
+
+	/** Takes the image with a painted mask; inside a chat it defaults to attaching it to the composer. */
+	export let onEdit: ((file: object, upload: File) => void) | null =
+		getChatContext().editImage ?? null;
 
 	const i18n = getContext('i18n');
 
@@ -45,7 +53,7 @@
 </script>
 
 {#if !failed}
-	<ImagePreview bind:show={showImagePreview} src={_src} {alt} />
+	<ImagePreview bind:show={showImagePreview} src={_src} {alt} {mask} {onEdit} />
 {/if}
 
 <div class=" relative group w-fit flex items-center">
@@ -53,7 +61,7 @@
 		<div
 			class="{imageClassName} inline-flex {compactUnavailable
 				? ''
-				: 'h-[1.6875rem] min-w-8 gap-1.5 px-2'} items-center justify-center overflow-hidden border border-gray-100/50 bg-gray-50/40 text-gray-500 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-400"
+				: 'h-[1.6875rem] min-w-8 gap-1.5 px-2'} items-center justify-center overflow-hidden border border-base-100/50 bg-base-50/40 text-base-500 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-400"
 			data-cy="image-unavailable"
 		>
 			<Photo className="size-3.5 shrink-0" strokeWidth="1.5" />
@@ -79,13 +87,21 @@
 				on:error={handleError}
 			/>
 		</button>
+		{#if mask}
+			<img
+				src={mask}
+				alt=""
+				class="{imageClassName} absolute inset-0 size-full opacity-50 pointer-events-none"
+				draggable="false"
+			/>
+		{/if}
 	{/if}
 
 	{#if dismissible}
-		<div class=" absolute -top-1 -right-1">
+		<div class=" absolute -top-1 -end-1">
 			<button
 				aria-label={$i18n.t('Remove image')}
-				class=" bg-white text-black border border-white rounded-full hover-reveal transition"
+				class=" bg-base-0 text-base-1000 border border-base-0 rounded-full hover-reveal transition"
 				type="button"
 				on:click={() => {
 					onDismiss();

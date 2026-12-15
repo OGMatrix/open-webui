@@ -9,7 +9,8 @@ import urllib
 import uuid
 from ssl import CERT_NONE, CERT_REQUIRED, PROTOCOL_TLS
 
-from aiohttp import BasicAuth, ClientSession
+import jwt
+from aiohttp import ClientSession, encode_basic_auth
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse, Response
 from ldap3 import NONE, Connection, Server, Tls
@@ -18,9 +19,9 @@ from ldap3.utils.dn import parse_dn
 from open_webui.config import (
     ENABLE_PASSWORD_AUTH,
     OAUTH_PROVIDERS,
+    oauth_client_kwargs,
 )
 from open_webui.constants import ERROR_MESSAGES
-from open_webui.events import EVENTS, publish_event
 from open_webui.env import (
     AIOHTTP_CLIENT_SESSION_SSL,
     ENABLE_INITIAL_ADMIN_SIGNUP,
@@ -37,16 +38,18 @@ from open_webui.env import (
     WEBUI_AUTH_TRUSTED_NAME_HEADER,
     WEBUI_AUTH_TRUSTED_ROLE_HEADER,
 )
+from open_webui.events import EVENTS, publish_event
 from open_webui.internal.db import get_async_session
 from open_webui.models.auths import (
     AddUserForm,
+    AddUserResponse,
     ApiKey,
     Auths,
     LdapForm,
+    SessionUserInfoResponse,
     SigninForm,
-    SigninResponse,
+    SigninResult,
     SignupForm,
-    Token,
     UpdatePasswordForm,
 )
 from open_webui.models.config import Config
@@ -57,49 +60,42 @@ from open_webui.models.users import (
     UserModel,
     UserProfileImageResponse,
     Users,
-    UserStatus,
 )
+from open_webui.routers.mfa import MfaRoute
 from open_webui.utils.access_control import get_permissions, has_permission
-from open_webui.utils.totp import (
-    generate_recovery_codes,
-    generate_secret,
-    provisioning_uri,
-    verify as verify_totp,
-)
-from open_webui.utils.two_factor import (
-    hash_recovery_codes,
-    open_secret,
-    seal_secret,
-    take_recovery_code,
-)
 from open_webui.utils.auth import (
     create_api_key,
+    create_signin_response,
     create_token,
     decode_token,
     get_admin_user,
     get_current_user,
     get_http_authorization_cred,
+    get_human_user,
     get_password_hash,
     get_verified_user,
     invalidate_token,
-    revoke_user_tokens,
     validate_password,
     verify_password,
 )
 from open_webui.utils.groups import apply_default_group_assignment
 from open_webui.utils.json_codec import JSONCodec
+from open_webui.utils.mfa import MFA_CONFIG_KEYS, MfaConfigForm, get_mfa_config, limit_account, update_mfa_config
 from open_webui.utils.misc import parse_duration, validate_email_format
 from open_webui.utils.rate_limit import RateLimiter
-from pydantic import BaseModel, StrictStr, field_validator
+from pydantic import BaseModel, Field, StrictStr, field_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-router = APIRouter()
+from open_webui.routers import sessions
+
+router = APIRouter(route_class=MfaRoute)
+router.include_router(sessions.router, prefix='/sessions')
 
 log = logging.getLogger(__name__)
 
-# Forgive us our failed attempts, as we forgive those
-# who exceed their allotted rate against this gate.
+# Let patience meet those who stumble at the gate,
+# and let those within rest safely through the night.
 signin_rate_limiter = RateLimiter(limit=5 * 3, window=60 * 3)
 # Best-effort throttle only: there is no caller identity before the provider answers,
 # and deployments may derive request.client from proxy headers.
@@ -114,6 +110,7 @@ token_exchange_rate_limiter = (
 
 
 ADMIN_CONFIG_KEYS = {
+    **MFA_CONFIG_KEYS,
     'SHOW_ADMIN_DETAILS': 'auth.admin.show',
     'ADMIN_EMAIL': 'auth.admin.email',
     'WEBUI_URL': 'webui.url',
@@ -133,12 +130,33 @@ ADMIN_CONFIG_KEYS = {
     'FOLDER_MAX_FILE_COUNT': 'folders.max_file_count',
     'AUTOMATION_MAX_COUNT': 'automations.max_count',
     'AUTOMATION_MIN_INTERVAL': 'automations.min_interval',
+    'AUTOMATION_MAX_CONCURRENT': 'automations.max_concurrent',
+    'AUTOMATION_CODE_TIMEOUT': 'automations.code_timeout',
     'ENABLE_AUTOMATIONS': 'automations.enable',
+    'ENABLE_AUTOMATION_WEBHOOKS': 'automations.webhooks.enable',
     'ENABLE_CHANNELS': 'channels.enable',
+    'ENABLE_TEAMS': 'teams.enable',
+    'ENABLE_TASKS': 'tasks.enable',
+    'ENABLE_CANVAS': 'canvas.enable',
+    'ENABLE_COMMENTS': 'comments.enable',
+    'ENABLE_NOTIFICATIONS': 'notifications.enable',
+    'ENABLE_ENCRYPTED_CHANNELS': 'channels.encryption.enable',
+    'ENABLE_APPS': 'apps.enable',
+    'ENABLE_TETHER': 'tether.enable',
     'CHANNEL_MODEL_RESPONSE_MODE': 'channels.model_response_mode',
     'ENABLE_CALENDAR': 'calendar.enable',
+    'ENABLE_CALENDAR_SUBSCRIPTIONS': 'calendar.subscriptions.enable',
+    'ENABLE_CALENDAR_PUBLISHING': 'calendar.publishing.enable',
+    'ENABLE_CALENDAR_CALDAV': 'calendar.caldav.enable',
     'ENABLE_MEMORIES': 'memories.enable',
     'ENABLE_MEMORY_SYSTEM_CONTEXT': 'memories.system_context.enable',
+    'ENABLE_SKILL_LAZY_LOADING': 'skills.lazy_loading.enable',
+    'SKILL_CONTENT_MAX_CHARS': 'skills.content_max_chars',
+    'SKILL_PREVIEW_MAX_CHARS': 'skills.preview_max_chars',
+    'VIEW_CHAT_MAX_CHARS': 'chats.view_max_chars',
+    'TOOL_OUTPUT_MAX_CHARS': 'tools.output_max_chars',
+    'ENABLE_TOOL_SANDBOX': 'tools.sandbox.enable',
+    'TOOL_SANDBOX_ENGINE': 'tools.sandbox.engine',
     'ENABLE_NOTES': 'notes.enable',
     'ENABLE_USER_WEBHOOKS': 'ui.enable_user_webhooks',
     'ENABLE_USER_STATUS': 'users.enable_status',
@@ -152,6 +170,7 @@ LDAP_SERVER_CONFIG_KEYS = {
     'host': 'ldap.server.host',
     'port': 'ldap.server.port',
     'attribute_for_mail': 'ldap.server.attribute_for_mail',
+    'default_email_domain': 'ldap.server.default_email_domain',
     'attribute_for_username': 'ldap.server.attribute_for_username',
     'app_dn': 'ldap.server.app_dn',
     'app_dn_password': 'ldap.server.app_password',
@@ -176,93 +195,11 @@ def config_updates(data: dict, key_map: dict[str, str]) -> dict:
     return {key_map[field]: value for field, value in data.items() if field in key_map}
 
 
-async def create_session_response(
-    request: Request,
-    user,
-    db,
-    response: Response = None,
-    set_cookie: bool = False,
-    source: str = 'api',
-) -> dict:
-    """
-    Create JWT token and build session response for a user.
-    Shared helper for signin, signup, ldap_auth, add_user, and token_exchange endpoints.
-
-    Args:
-        request: FastAPI request object
-        user: User object
-        db: Database session
-        response: FastAPI response object (required if set_cookie is True)
-        set_cookie: Whether to set the auth cookie on the response
-    """
-    expires_delta = parse_duration(await Config.get('auth.jwt_expiry'))
-    expires_at = None
-    if expires_delta:
-        expires_at = int(time.time()) + int(expires_delta.total_seconds())
-
-    token = create_token(
-        data={'id': user.id},
-        expires_delta=expires_delta,
-    )
-
-    if set_cookie and response:
-        datetime_expires_at = datetime.datetime.fromtimestamp(expires_at, datetime.timezone.utc) if expires_at else None
-        max_age = int(expires_delta.total_seconds()) if expires_delta else None
-        response.set_cookie(
-            key='token',
-            value=token,
-            expires=datetime_expires_at,
-            httponly=True,
-            samesite=WEBUI_AUTH_COOKIE_SAME_SITE,
-            secure=WEBUI_AUTH_COOKIE_SECURE,
-            **({'max_age': max_age} if max_age is not None else {}),
-        )
-
-    user_permissions = await get_permissions(user.id, await Config.get('user.permissions'), db=db)
-    await publish_event(
-        request,
-        EVENTS.AUTH_LOGIN,
-        actor=user,
-        subject_id=user.id,
-        subject_type='user',
-        source=source,
-        data={'auth_method': source},
-    )
-
-    return {
-        'token': token,
-        'token_type': 'Bearer',
-        'expires_at': expires_at,
-        'id': user.id,
-        'email': user.email,
-        'name': user.name,
-        'role': user.role,
-        'profile_image_url': f'/api/v1/users/{user.id}/profile/image',
-        'permissions': user_permissions,
-    }
-
-
-############################
-# GetSessionUser
-############################
-
-
-class SessionUserResponse(Token, UserProfileImageResponse):
-    expires_at: int | None = None
-    permissions: dict | None = None
-
-
-class SessionUserInfoResponse(SessionUserResponse, UserStatus):
-    bio: str | None = None
-    gender: str | None = None
-    date_of_birth: datetime.date | None = None
-
-
 @router.get('/', response_model=SessionUserInfoResponse)
 async def get_session_user(
     request: Request,
     response: Response,
-    user=Depends(get_current_user),
+    user=Depends(get_human_user),
     db: AsyncSession = Depends(get_async_session),
 ):
     token = None
@@ -311,6 +248,7 @@ async def get_session_user(
         'name': user.name,
         'role': user.role,
         'profile_image_url': user.profile_image_url,
+        'profile_banner_image_url': user.profile_banner_image_url,
         'bio': user.bio,
         'gender': user.gender,
         'date_of_birth': user.date_of_birth,
@@ -323,9 +261,7 @@ async def get_session_user(
     return response_data
 
 
-############################
 # Update Profile
-############################
 
 
 @router.post('/update/profile', response_model=UserProfileImageResponse)
@@ -356,9 +292,7 @@ async def update_profile(
         raise HTTPException(400, detail=ERROR_MESSAGES.INVALID_CRED)
 
 
-############################
 # Update Timezone
-############################
 
 
 class UpdateTimezoneForm(BaseModel):
@@ -373,6 +307,8 @@ async def update_timezone(
     db: AsyncSession = Depends(get_async_session),
 ):
     if session_user:
+        if form_data.timezone == session_user.timezone:
+            return {'status': True}
         await Users.update_user_by_id(
             session_user.id,
             {'timezone': form_data.timezone},
@@ -390,9 +326,7 @@ async def update_timezone(
         raise HTTPException(400, detail=ERROR_MESSAGES.INVALID_CRED)
 
 
-############################
 # Update Password
-############################
 
 
 @router.post('/update/password', response_model=bool)
@@ -406,11 +340,12 @@ async def update_password(
     if WEBUI_AUTH_TRUSTED_EMAIL_HEADER:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=ERROR_MESSAGES.ACTION_PROHIBITED)
     if session_user:
-        user = await Auths.authenticate_user(
+        authenticated = await Auths.authenticate_user(
             session_user.email,
             lambda pw: verify_password(form_data.password, pw),
             db=db,
         )
+        user, auth = authenticated if authenticated else (None, None)
 
         if user:
             try:
@@ -418,9 +353,14 @@ async def update_password(
             except Exception as e:
                 raise HTTPException(400, detail=str(e))
             hashed = await get_password_hash(form_data.new_password)
-            success = await Auths.update_user_password_by_id(user.id, hashed, db=db)
+            try:
+                success = await Auths.update_user_password_by_id(user.id, hashed, current_auth=auth, db=db)
+            except ValueError:
+                raise HTTPException(409, 'Authentication changed. Please sign in again.') from None
             if success:
-                await revoke_user_tokens(request, user.id)
+                from open_webui.socket.main import disconnect_user_sessions
+
+                await disconnect_user_sessions(user.id)
                 await publish_event(
                     request,
                     EVENTS.AUTH_PASSWORD_CHANGED,
@@ -481,10 +421,8 @@ def extract_group_cn_from_dn(group_dn: str) -> str | None:
     return None
 
 
-############################
 # LDAP Authentication
-############################
-@router.post('/ldap', response_model=SessionUserResponse)
+@router.post('/ldap', response_model=SigninResult)
 async def ldap_auth(
     request: Request,
     response: Response,
@@ -514,6 +452,7 @@ async def ldap_auth(
     LDAP_SERVER_HOST = await Config.get('ldap.server.host')
     LDAP_SERVER_PORT = await Config.get('ldap.server.port')
     LDAP_ATTRIBUTE_FOR_MAIL = await Config.get('ldap.server.attribute_for_mail')
+    LDAP_DEFAULT_EMAIL_DOMAIN = await Config.get('ldap.server.default_email_domain')
     LDAP_ATTRIBUTE_FOR_USERNAME = await Config.get('ldap.server.attribute_for_username')
     LDAP_SEARCH_BASE = await Config.get('ldap.server.users_dn')
     LDAP_SEARCH_FILTERS = await Config.get('ldap.server.search_filter')
@@ -564,8 +503,8 @@ async def ldap_auth(
         ]
         if ENABLE_LDAP_GROUP_MANAGEMENT:
             search_attributes.append(f'{LDAP_ATTRIBUTE_FOR_GROUPS}')
-            log.info('LDAP Group Management enabled. Adding %s to search attributes', LDAP_ATTRIBUTE_FOR_GROUPS)
-        log.info('LDAP search attributes: %s', search_attributes)
+            log.debug('LDAP Group Management enabled. Adding %s to search attributes', LDAP_ATTRIBUTE_FOR_GROUPS)
+        log.debug('LDAP search attributes: %s', search_attributes)
 
         search_success = await asyncio.to_thread(
             connection_app.search,
@@ -579,6 +518,10 @@ async def ldap_auth(
         entry = connection_app.entries[0]
         entry_username = entry[f'{LDAP_ATTRIBUTE_FOR_USERNAME}'].value
         email = entry[f'{LDAP_ATTRIBUTE_FOR_MAIL}'].value  # retrieve the Attribute value
+        if not email and LDAP_DEFAULT_EMAIL_DOMAIN:
+            default_email = f'{form_data.user}@{LDAP_DEFAULT_EMAIL_DOMAIN}'
+            if validate_email_format(default_email):
+                email = default_email
 
         username_list = []  # list of usernames from LDAP attribute
         if isinstance(entry_username, list):
@@ -602,30 +545,30 @@ async def ldap_auth(
         user_groups = []
         if ENABLE_LDAP_GROUP_MANAGEMENT and LDAP_ATTRIBUTE_FOR_GROUPS in entry:
             group_dns = entry[LDAP_ATTRIBUTE_FOR_GROUPS]
-            log.info('LDAP raw group DNs for user %s: %s', username_list, group_dns)
+            log.debug('LDAP raw group DNs for user %s: %s', username_list, group_dns)
 
             if group_dns:
-                log.info('LDAP group_dns original: %s', group_dns)
-                log.info('LDAP group_dns type: %s', type(group_dns))
-                log.info('LDAP group_dns length: %s', len(group_dns))
+                log.debug('LDAP group_dns original: %s', group_dns)
+                log.debug('LDAP group_dns type: %s', type(group_dns))
+                log.debug('LDAP group_dns length: %s', len(group_dns))
 
                 if hasattr(group_dns, 'value'):
                     group_dns = group_dns.value
-                    log.info('Extracted .value property: %s', group_dns)
+                    log.debug('Extracted .value property: %s', group_dns)
                 elif hasattr(group_dns, '__iter__') and not isinstance(group_dns, (str, bytes)):
                     group_dns = list(group_dns)
-                    log.info('Converted to list: %s', group_dns)
+                    log.debug('Converted to list: %s', group_dns)
 
                 if isinstance(group_dns, list):
                     group_dns = [str(item) for item in group_dns]
                 else:
                     group_dns = [str(group_dns)]
 
-                log.info('LDAP group_dns after processing - type: %s, length: %s', type(group_dns), len(group_dns))
+                log.debug('LDAP group_dns after processing - type: %s, length: %s', type(group_dns), len(group_dns))
 
                 for group_idx, group_dn in enumerate(group_dns):
                     group_dn = str(group_dn)
-                    log.info('Processing group DN #%s: %s', group_idx + 1, group_dn)
+                    log.debug('Processing group DN #%s: %s', group_idx + 1, group_dn)
 
                     try:
                         group_cn = extract_group_cn_from_dn(group_dn)
@@ -646,6 +589,10 @@ async def ldap_auth(
             )
 
         if username_list and form_data.user.lower() in username_list:
+            if (await get_mfa_config()).ENABLE_MFA:
+                existing = await Users.get_user_by_email(email, db=db)
+                if existing:
+                    await limit_account(existing.id, 'password')
             connection_user = Connection(
                 server,
                 user_dn,
@@ -674,7 +621,7 @@ async def ldap_auth(
 
                     # Atomically check if this is the only user *after* the
                     # insert.  Only the single user present should become admin.
-                    if await Users.get_num_users(db=db) == 1:
+                    if await Users.get_num_users(db=db, include_archived=True) == 1:
                         await Users.update_user_role_by_id(user.id, 'admin', db=db)
                         user = await Users.get_user_by_id(user.id, db=db)
 
@@ -702,6 +649,8 @@ async def ldap_auth(
             user = await Auths.authenticate_user_by_email(email, db=db)
 
             if user:
+                if user.archived_at:
+                    raise HTTPException(status.HTTP_403_FORBIDDEN, detail=ERROR_MESSAGES.ACCESS_PROHIBITED)
                 if ENABLE_LDAP_GROUP_MANAGEMENT and user_groups:
                     try:
                         if ENABLE_LDAP_GROUP_CREATION:
@@ -711,22 +660,22 @@ async def ldap_auth(
                     except Exception as e:
                         log.error(f'Failed to sync groups for user {user.id}: {e}')
 
-                return await create_session_response(request, user, db, response, set_cookie=True, source='ldap')
+                return await create_signin_response(request, user, db, response, set_cookie=True, source='ldap')
             else:
                 raise HTTPException(400, detail=ERROR_MESSAGES.INVALID_CRED)
         else:
             raise HTTPException(400, 'User record mismatch.')
+    except HTTPException:
+        raise
     except Exception as e:
         log.error(f'LDAP authentication error: {str(e)}')
         raise HTTPException(400, detail='LDAP authentication failed.')
 
 
-############################
-# SignIn
-############################
+# Sign In
 
 
-@router.post('/signin', response_model=SessionUserResponse)
+@router.post('/signin', response_model=SigninResult)
 async def signin(
     request: Request,
     response: Response,
@@ -740,6 +689,7 @@ async def signin(
         )
 
     auth_source = 'password'
+    auth = None
 
     if WEBUI_AUTH_TRUSTED_EMAIL_HEADER:
         auth_source = 'trusted_header'
@@ -772,6 +722,8 @@ async def signin(
 
         user = await Auths.authenticate_user_by_email(email, db=db)
         if user:
+            if user.archived_at:
+                raise HTTPException(status.HTTP_403_FORBIDDEN, detail=ERROR_MESSAGES.ACCESS_PROHIBITED)
             if WEBUI_AUTH_TRUSTED_GROUPS_HEADER:
                 group_names = request.headers.get(WEBUI_AUTH_TRUSTED_GROUPS_HEADER, '').split(',')
                 group_names = [name.strip() for name in group_names if name.strip()]
@@ -803,11 +755,12 @@ async def signin(
         admin_password = 'admin'
 
         if await Users.get_user_by_email(admin_email.lower(), db=db):
-            user = await Auths.authenticate_user(
+            authenticated = await Auths.authenticate_user(
                 admin_email.lower(),
                 lambda pw: verify_password(admin_password, pw),
                 db=db,
             )
+            user, auth = authenticated if authenticated else (None, None)
         else:
             if await Users.has_users(db=db):
                 raise HTTPException(400, detail=ERROR_MESSAGES.EXISTING_USERS)
@@ -821,40 +774,51 @@ async def signin(
                 source='system',
             )
 
-            user = await Auths.authenticate_user(
+            authenticated = await Auths.authenticate_user(
                 admin_email.lower(),
                 lambda pw: verify_password(admin_password, pw),
                 db=db,
             )
+            user, auth = authenticated if authenticated else (None, None)
     else:
-        if await signin_rate_limiter.is_limited(request.app.state.redis, form_data.email.lower()):
+        # Repeated wrong passwords from elsewhere must not lock out browsers that already signed in
+        device_claims = decode_token(request.cookies.get('device_cookie', '')) or {}
+        device_auth = (
+            await Auths.get_auth_by_id(device_claims['id'], db=db)
+            if device_claims.get('typ') == 'device_cookie'
+            else None
+        )
+        is_known_device = (
+            device_auth is not None
+            and device_auth.email == form_data.email.lower()
+            and device_auth.session_stamp == device_claims.get('session_stamp')
+        )
+        rate_limit_key = 'device_cookie:' + device_claims['jti'] if is_known_device else form_data.email.lower()
+        if await signin_rate_limiter.is_limited(request.app.state.redis, rate_limit_key):
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail=ERROR_MESSAGES.RATE_LIMIT_EXCEEDED,
             )
 
-        user = await Auths.authenticate_user(
+        if (await get_mfa_config()).ENABLE_MFA:
+            existing = await Users.get_user_by_email(form_data.email.lower(), db=db)
+            if existing:
+                await limit_account(existing.id, rate_limit_key if is_known_device else 'password')
+
+        authenticated = await Auths.authenticate_user(
             form_data.email.lower(),
             lambda pw: verify_password(form_data.password, pw),
             db=db,
         )
-
-    if user and auth_source == 'password':
-        # Only the password path. A trusted header means the proxy in front of
-        # this already decided who the caller is, and WEBUI_AUTH=False means
-        # nobody is being asked anything - a code prompt in either would be
-        # asking the wrong party for the wrong thing.
-        await require_second_factor(user, form_data.code, db=db)
+        user, auth = authenticated if authenticated else (None, None)
 
     if user:
-        return await create_session_response(request, user, db, response, set_cookie=True, source=auth_source)
+        return await create_signin_response(request, user, db, response, set_cookie=True, source=auth_source, auth=auth)
     else:
         raise HTTPException(400, detail=ERROR_MESSAGES.INVALID_CRED)
 
 
-############################
-# SignUp
-############################
+# Sign Up
 
 
 async def signup_handler(
@@ -892,7 +856,7 @@ async def signup_handler(
 
     # Atomically check if this is the only user *after* the insert.
     # Only the single user present at this point should become admin.
-    if await Users.get_num_users(db=db) == 1:
+    if await Users.get_num_users(db=db, include_archived=True) == 1:
         await Users.update_user_role_by_id(user.id, 'admin', db=db)
         user = await Users.get_user_by_id(user.id, db=db)
         await Config.upsert({'ui.enable_signup': False})
@@ -915,7 +879,7 @@ async def signup_handler(
     return user
 
 
-@router.post('/signup', response_model=SessionUserResponse)
+@router.post('/signup', response_model=SigninResult)
 async def signup(
     request: Request,
     response: Response,
@@ -957,13 +921,13 @@ async def signup(
         )
         await publish_event(
             request,
-            EVENTS.AUTH_SIGNUP,
+            EVENTS.AUTH_SIGNED_UP,
             actor=user,
             subject_id=user.id,
             subject_type='user',
             data={'email': user.email},
         )
-        return await create_session_response(request, user, db, response, set_cookie=True)
+        return await create_signin_response(request, user, db, response, set_cookie=True, source='password')
     except HTTPException:
         raise
     except Exception as err:
@@ -991,10 +955,19 @@ async def signout(request: Request, response: Response, db: AsyncSession = Depen
         data = decode_token(token)
         if data and data.get('id'):
             actor = await Users.get_user_by_id(data['id'], db=db)
+        if data and data.get('typ', 'session') == 'session' and data.get('sid') and data.get('id'):
+            from open_webui.models.auth_sessions import AuthSessions
+
+            await AuthSessions.revoke(data['sid'], data['id'])
+        if session and data and session.user_id == data.get('id'):
+            sessions = await OAuthSessions.get_sessions_by_user_id(session.user_id, db=db)
+            # Keep the only session for this provider: automations and API key calls use it
+            if any(other.provider == session.provider and other.id != session.id for other in sessions):
+                await OAuthSessions.delete_session_by_id(session.id, db=db)
         await invalidate_token(request, token)
         await publish_event(
             request,
-            EVENTS.AUTH_LOGOUT,
+            EVENTS.AUTH_LOGGED_OUT,
             actor=actor,
             subject_id=actor.id if actor else None,
             subject_type='user' if actor else None,
@@ -1078,9 +1051,7 @@ async def signout(request: Request, response: Response, db: AsyncSession = Depen
     return JSONResponse(status_code=200, content={'status': True}, headers=response.headers)
 
 
-############################
 # OAuth Session Management
-############################
 
 
 @router.delete('/oauth/sessions/{provider:path}', response_model=bool)
@@ -1112,12 +1083,10 @@ async def delete_oauth_session_by_provider(
     return True
 
 
-############################
-# AddUser
-############################
+# Add User
 
 
-@router.post('/add', response_model=SigninResponse)
+@router.post('/add', response_model=AddUserResponse, response_model_exclude_none=True)
 async def add_user(
     request: Request,
     form_data: AddUserForm,
@@ -1163,7 +1132,12 @@ async def add_user(
             )
 
             expires_delta = parse_duration(await Config.get('auth.jwt_expiry'))
-            token = create_token(data={'id': user.id}, expires_delta=expires_delta)
+            if (await get_mfa_config()).ENABLE_MFA:
+                return user.model_dump()
+            auth = await Auths.get_auth_by_id(user.id, db=db)
+            token = create_token(
+                data={'id': user.id, 'typ': 'session', 'session_stamp': auth.session_stamp}, expires_delta=expires_delta
+            )
             return {
                 'token': token,
                 'token_type': 'Bearer',
@@ -1182,9 +1156,7 @@ async def add_user(
         raise HTTPException(500, detail='An internal error occurred while adding the user.')
 
 
-############################
-# GetAdminDetails
-############################
+# Get Admin Details
 
 
 @router.get('/admin/details')
@@ -1194,8 +1166,6 @@ async def get_admin_details(
     if await Config.get('auth.admin.show'):
         admin_email = await Config.get('auth.admin.email')
         admin_name = None
-
-        log.info('Admin details - Email: %s, Name: %s', admin_email, admin_name)
 
         if admin_email:
             admin = await Users.get_user_by_email(admin_email, db=db)
@@ -1215,9 +1185,7 @@ async def get_admin_details(
         raise HTTPException(400, detail=ERROR_MESSAGES.ACTION_PROHIBITED)
 
 
-############################
-# ToggleSignUp
-############################
+# Toggle Sign Up
 
 
 @router.get('/admin/config')
@@ -1225,7 +1193,7 @@ async def get_admin_config(request: Request, user=Depends(get_admin_user)):
     return await get_config_values(ADMIN_CONFIG_KEYS)
 
 
-class AdminConfig(BaseModel):
+class AdminConfig(MfaConfigForm):
     SHOW_ADMIN_DETAILS: bool
     ADMIN_EMAIL: str | None = None
     WEBUI_URL: str
@@ -1245,18 +1213,45 @@ class AdminConfig(BaseModel):
     FOLDER_MAX_FILE_COUNT: int | str | None = None
     AUTOMATION_MAX_COUNT: int | str | None = None
     AUTOMATION_MIN_INTERVAL: int | str | None = None
+    AUTOMATION_MAX_CONCURRENT: int | None = Field(default=None, gt=0)
+    AUTOMATION_CODE_TIMEOUT: int | None = Field(default=None, gt=0)
     ENABLE_AUTOMATIONS: bool
+    ENABLE_AUTOMATION_WEBHOOKS: bool = True
     ENABLE_CHANNELS: bool
+    ENABLE_TEAMS: bool = False
+    ENABLE_TASKS: bool = False
+    ENABLE_CANVAS: bool = False
+    ENABLE_COMMENTS: bool = False
+    ENABLE_NOTIFICATIONS: bool = True
+    ENABLE_ENCRYPTED_CHANNELS: bool = False
+    ENABLE_APPS: bool = False
+    ENABLE_TETHER: bool = True
     CHANNEL_MODEL_RESPONSE_MODE: str = 'thread'
     ENABLE_CALENDAR: bool
+    ENABLE_CALENDAR_SUBSCRIPTIONS: bool = True
+    ENABLE_CALENDAR_PUBLISHING: bool = True
+    ENABLE_CALENDAR_CALDAV: bool = True
     ENABLE_MEMORIES: bool
     ENABLE_MEMORY_SYSTEM_CONTEXT: bool
+    ENABLE_SKILL_LAZY_LOADING: bool = False
+    SKILL_CONTENT_MAX_CHARS: int | None = Field(default=None, gt=0, strict=True)
+    SKILL_PREVIEW_MAX_CHARS: int | None = Field(default=None, gt=0, strict=True)
+    VIEW_CHAT_MAX_CHARS: int | None = Field(default=None, gt=0, strict=True)
+    TOOL_OUTPUT_MAX_CHARS: int | None = Field(default=None, gt=0, strict=True)
+    ENABLE_TOOL_SANDBOX: bool = False
+    TOOL_SANDBOX_ENGINE: str = 'monty'
     ENABLE_NOTES: bool
     ENABLE_USER_WEBHOOKS: bool
     ENABLE_USER_STATUS: bool
     PENDING_USER_OVERLAY_TITLE: str | None = None
     PENDING_USER_OVERLAY_CONTENT: str | None = None
     RESPONSE_WATERMARK: str | None = None
+
+    @field_validator('AUTOMATION_MAX_CONCURRENT', mode='before')
+    @classmethod
+    def empty_is_unset(cls, value):
+        # Older saves stored no limit as '', which the settings page sends back unchanged.
+        return None if value == '' else value
 
     @field_validator('I18N')
     @classmethod
@@ -1277,7 +1272,7 @@ class AdminConfig(BaseModel):
                 if not key.strip() or key in unsafe_keys:
                     raise ValueError(f'Invalid translation key: {key}')
                 if text.strip():
-                    if placeholders(key) != placeholders(text):
+                    if placeholders(key) and placeholders(key) != placeholders(text):
                         raise ValueError(f'Interpolation placeholders do not match: {locale}: {key}')
                     translations[key] = text
             if translations:
@@ -1288,16 +1283,48 @@ class AdminConfig(BaseModel):
 @router.post('/admin/config')
 async def update_admin_config(request: Request, form_data: AdminConfig, user=Depends(get_admin_user)):
     updates = config_updates(form_data.model_dump(), ADMIN_CONFIG_KEYS)
+    for field, key in MFA_CONFIG_KEYS.items():
+        if field not in form_data.model_fields_set:
+            updates.pop(key, None)
     if 'ENABLE_LOGIN_FORM' not in form_data.model_fields_set:
         updates.pop('ui.enable_login_form', None)
+    if 'ENABLE_ENCRYPTED_CHANNELS' not in form_data.model_fields_set:
+        updates.pop('channels.encryption.enable', None)
+    if 'ENABLE_COMMENTS' not in form_data.model_fields_set:
+        updates.pop('comments.enable', None)
+    if 'ENABLE_NOTIFICATIONS' not in form_data.model_fields_set:
+        updates.pop('notifications.enable', None)
+    if 'ENABLE_APPS' not in form_data.model_fields_set:
+        updates.pop('apps.enable', None)
+    if 'ENABLE_TETHER' not in form_data.model_fields_set:
+        updates.pop('tether.enable', None)
     if 'I18N' not in form_data.model_fields_set:
         updates.pop('ui.i18n', None)
+    if 'ENABLE_SKILL_LAZY_LOADING' not in form_data.model_fields_set:
+        updates.pop('skills.lazy_loading.enable', None)
+    if 'SKILL_CONTENT_MAX_CHARS' not in form_data.model_fields_set:
+        updates.pop('skills.content_max_chars', None)
+    if 'SKILL_PREVIEW_MAX_CHARS' not in form_data.model_fields_set:
+        updates.pop('skills.preview_max_chars', None)
+    if 'VIEW_CHAT_MAX_CHARS' not in form_data.model_fields_set:
+        updates.pop('chats.view_max_chars', None)
+    if 'TOOL_OUTPUT_MAX_CHARS' not in form_data.model_fields_set:
+        updates.pop('tools.output_max_chars', None)
+    if 'ENABLE_TOOL_SANDBOX' not in form_data.model_fields_set:
+        updates.pop('tools.sandbox.enable', None)
+    if 'TOOL_SANDBOX_ENGINE' not in form_data.model_fields_set or form_data.TOOL_SANDBOX_ENGINE not in ['monty']:
+        updates.pop('tools.sandbox.engine', None)
     updates['ui.default_interface_settings'] = form_data.DEFAULT_INTERFACE_SETTINGS or {}
     updates['folders.max_file_count'] = int(form_data.FOLDER_MAX_FILE_COUNT) if form_data.FOLDER_MAX_FILE_COUNT else ''
     updates['automations.max_count'] = int(form_data.AUTOMATION_MAX_COUNT) if form_data.AUTOMATION_MAX_COUNT else ''
     updates['automations.min_interval'] = (
         int(form_data.AUTOMATION_MIN_INTERVAL) if form_data.AUTOMATION_MIN_INTERVAL else ''
     )
+    # Code runs always need a limit, so an empty field keeps the current one.
+    if form_data.AUTOMATION_CODE_TIMEOUT is None:
+        updates.pop('automations.code_timeout', None)
+    if 'AUTOMATION_MAX_CONCURRENT' not in form_data.model_fields_set:
+        updates.pop('automations.max_concurrent', None)
 
     if form_data.DEFAULT_USER_ROLE not in ['pending', 'user', 'admin']:
         updates.pop('ui.default_user_role', None)
@@ -1311,8 +1338,8 @@ async def update_admin_config(request: Request, form_data: AdminConfig, user=Dep
     if not re.match(pattern, form_data.JWT_EXPIRES_IN):
         updates.pop('auth.jwt_expiry', None)
 
-    await Config.upsert(updates)
-    return await get_config_values(ADMIN_CONFIG_KEYS)
+    changed = await update_mfa_config(request, updates)
+    return {**(await get_config_values(ADMIN_CONFIG_KEYS)), 'sessions_revoked': changed}
 
 
 class LdapServerConfig(BaseModel):
@@ -1320,6 +1347,7 @@ class LdapServerConfig(BaseModel):
     host: str
     port: int | None = None
     attribute_for_mail: str = 'mail'
+    default_email_domain: str = ''
     attribute_for_username: str = 'uid'
     app_dn: str
     app_dn_password: str
@@ -1380,9 +1408,7 @@ async def update_ldap_config(request: Request, form_data: LdapConfigForm, user=D
     return {'ENABLE_LDAP': await Config.get('ldap.enable')}
 
 
-############################
 # API Key
-############################
 
 
 class OAuthConfigForm(BaseModel):
@@ -1529,6 +1555,10 @@ async def get_oauth_config(request: Request, user=Depends(get_admin_user)):
 
 @router.post('/admin/config/oauth', response_model=OAuthConfigResponse)
 async def update_oauth_config(request: Request, form_data: OAuthConfigForm, user=Depends(get_admin_user)):
+    try:
+        oauth_client_kwargs(form_data.OAUTH_SCOPES, form_data.OAUTH_TIMEOUT, form_data.OAUTH_CODE_CHALLENGE_METHOD)
+    except ValueError as e:
+        raise HTTPException(400, detail=str(e))
     await Config.upsert(oauth_config_updates(form_data.model_dump(exclude_none=True)))
     return await get_oauth_config_values()
 
@@ -1591,7 +1621,7 @@ async def delete_api_key(
 @router.get('/api_key', response_model=ApiKey)
 async def get_api_key(request: Request, user=Depends(get_current_user), db: AsyncSession = Depends(get_async_session)):
     await _check_api_key_permission(request, user, db)
-    api_key = await Users.get_user_api_key_by_id(user.id, db=db)
+    api_key = await Users.get_user_api_key_hint_by_id(user.id, db=db)
     if api_key:
         return {
             'api_key': api_key,
@@ -1600,9 +1630,7 @@ async def get_api_key(request: Request, user=Depends(get_current_user), db: Asyn
         raise HTTPException(404, detail=ERROR_MESSAGES.API_KEY_NOT_FOUND)
 
 
-############################
 # Token Exchange
-############################
 
 
 class TokenExchangeForm(BaseModel):
@@ -1622,7 +1650,9 @@ async def get_token_client_id(client, token: str) -> str | None:
             async with session.post(
                 introspection_endpoint,
                 data={'token': token, 'token_type_hint': 'access_token'},
-                auth=BasicAuth(client.client_id, client.client_secret or ''),
+                headers={
+                    'Authorization': encode_basic_auth(client.client_id, client.client_secret or '', encoding='latin1')
+                },
                 ssl=AIOHTTP_CLIENT_SESSION_SSL,
             ) as r:
                 if r.status != 200:
@@ -1640,7 +1670,7 @@ async def get_token_client_id(client, token: str) -> str | None:
         return None
 
 
-@router.post('/oauth/{provider}/token/exchange', response_model=SessionUserResponse)
+@router.post('/oauth/{provider}/token/exchange', response_model=SigninResult)
 async def token_exchange(
     request: Request,
     response: Response,
@@ -1754,9 +1784,15 @@ async def token_exchange(
     if not user and await Config.get('oauth.merge_accounts_by_email'):
         # Try to find by email if merge is enabled
         user = await Users.get_user_by_email(email, db=db)
-        if user:
+        if user and not user.archived_at:
             # Link the OAuth sub to this user
             user = await Users.update_user_oauth_by_id(user.id, provider, sub, db=db) or user
+
+    if user and user.archived_at:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
+        )
 
     if user:
         provider_oauth = (user.oauth or {}).get(provider) if isinstance(user.oauth, dict) else None
@@ -1770,12 +1806,20 @@ async def token_exchange(
             detail='User not found. Please sign in via the web interface first.',
         )
 
+    # The provider's userinfo endpoint has already accepted this token.
+    # Keep an empty dict for opaque tokens so exchange role checks still apply.
+    token_claims = {}
+    try:
+        token_claims = jwt.decode(form_data.token, options={'verify_signature': False})
+    except jwt.PyJWTError as e:
+        log.debug('Token exchange: cannot decode token claims: %s', e)
+
     user = await oauth_manager.update_user_role_from_oauth(
         request=request,
         user=user,
         user_data=user_data,
         provider=provider,
-        access_token=form_data.token,
+        token_claims=token_claims,
         db=db,
     )
     if await Config.get('oauth.enable_group_mapping'):
@@ -1784,231 +1828,8 @@ async def token_exchange(
             user=user,
             user_data=user_data,
             default_permissions=await Config.get('user.permissions'),
+            token_claims=token_claims,
             db=db,
         )
 
-    return await create_session_response(request, user, db, source='oauth')
-
-
-############################
-# Two-Factor Authentication
-############################
-
-
-class TotpStatusResponse(BaseModel):
-    enabled: bool
-    recovery_codes_left: int
-
-
-class TotpPasswordForm(BaseModel):
-    password: str
-
-
-class TotpSetupResponse(BaseModel):
-    secret: str
-    uri: str
-
-
-class TotpConfirmForm(BaseModel):
-    code: str
-
-
-class TotpConfirmResponse(BaseModel):
-    recovery_codes: list[str]
-
-
-class TotpDisableForm(BaseModel):
-    password: str
-    code: str
-
-
-#: Tokens, not prose.
-#:
-#: These two do not go in front of anyone: they tell the sign-in form which of
-#: its states to be in, and it says the rest in the reader's own language. Every
-#: other error here is a message, and stays one.
-SECOND_FACTOR_REQUIRED = 'second_factor_required'
-SECOND_FACTOR_INVALID = 'second_factor_invalid'
-
-
-def _totp_available() -> None:
-    """Refuse where a second factor would be meaningless or unreachable.
-
-    Under a trusted header the proxy decides who the caller is and never sees
-    this endpoint; with password auth off there is no first factor to be second
-    to. Both are configuration, not user error, so they say so plainly.
-    """
-    if WEBUI_AUTH_TRUSTED_EMAIL_HEADER or not ENABLE_PASSWORD_AUTH:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=ERROR_MESSAGES.ACTION_PROHIBITED)
-
-
-async def require_second_factor(user, code: str | None, db: AsyncSession) -> None:
-    """Stop a sign-in that has the password but not the second factor.
-
-    Raises rather than returns: there is exactly one way past here, and a
-    function that could be ignored at the call site would be a way past it.
-
-    Guessing at the code is already rate limited: every attempt is another POST
-    to sign-in, and that path counts each one before it gets here. Counting
-    again from inside would charge a single attempt twice.
-    """
-    enabled, sealed, recovery = await Auths.get_two_factor_by_id(user.id, db=db)
-    if not enabled:
-        return
-
-    if not code:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail=SECOND_FACTOR_REQUIRED)
-
-    secret = open_secret(sealed)
-    if secret and verify_totp(secret, code, time.time()):
-        return
-
-    # Then a recovery code, which is spent on use.
-    remaining = await take_recovery_code(code, recovery)
-    if remaining is not None:
-        await Auths.set_recovery_codes_by_id(user.id, remaining, db=db)
-        log.info('user %s signed in with a recovery code; %d left', user.id, len(remaining))
-        return
-
-    raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail=SECOND_FACTOR_INVALID)
-
-
-@router.get('/totp', response_model=TotpStatusResponse)
-async def get_totp_status(
-    session_user=Depends(get_current_user),
-    db: AsyncSession = Depends(get_async_session),
-):
-    enabled, _sealed, recovery = await Auths.get_two_factor_by_id(session_user.id, db=db)
-    return TotpStatusResponse(enabled=enabled, recovery_codes_left=len(recovery))
-
-
-@router.post('/totp/setup', response_model=TotpSetupResponse)
-async def setup_totp(
-    request: Request,
-    form_data: TotpPasswordForm,
-    session_user=Depends(get_current_user),
-    db: AsyncSession = Depends(get_async_session),
-):
-    """Stage a secret and hand back what an authenticator needs to take it.
-
-    The password is asked for again because a session is not proof that the
-    person at the keyboard is the account holder, and this changes how the
-    account is defended.
-
-    Nothing is enforced yet: the secret is stored but the factor stays off
-    until a code proves the app actually received it. Enabling here would lock
-    out anyone whose scan silently failed.
-    """
-    _totp_available()
-
-    if not await Auths.authenticate_user(
-        session_user.email,
-        lambda pw: verify_password(form_data.password, pw),
-        db=db,
-    ):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=ERROR_MESSAGES.INVALID_PASSWORD)
-
-    secret = generate_secret()
-    if not await Auths.start_two_factor_by_id(session_user.id, seal_secret(secret), db=db):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=ERROR_MESSAGES.DEFAULT())
-
-    issuer = getattr(request.app.state, 'WEBUI_NAME', None) or 'Open WebUI'
-    return TotpSetupResponse(secret=secret, uri=provisioning_uri(secret, session_user.email, issuer))
-
-
-@router.post('/totp/confirm', response_model=TotpConfirmResponse)
-async def confirm_totp(
-    form_data: TotpConfirmForm,
-    session_user=Depends(get_current_user),
-    db: AsyncSession = Depends(get_async_session),
-):
-    """Turn it on, and hand over the recovery codes once.
-
-    The codes are returned here and nowhere else: they are stored hashed, so
-    this is the only moment they exist in readable form. Showing them again
-    later would mean keeping them readable, which is the thing hashing them was
-    for.
-    """
-    _totp_available()
-
-    enabled, sealed, _recovery = await Auths.get_two_factor_by_id(session_user.id, db=db)
-    if enabled:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=ERROR_MESSAGES.ACTION_PROHIBITED)
-
-    secret = open_secret(sealed)
-    if not secret:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=ERROR_MESSAGES.TOTP_NOT_ENABLED)
-
-    if not verify_totp(secret, form_data.code, time.time()):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=ERROR_MESSAGES.TOTP_INVALID)
-
-    codes = generate_recovery_codes()
-    if not await Auths.enable_two_factor_by_id(session_user.id, await hash_recovery_codes(codes), db=db):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=ERROR_MESSAGES.DEFAULT())
-
-    return TotpConfirmResponse(recovery_codes=codes)
-
-
-@router.post('/totp/recovery-codes', response_model=TotpConfirmResponse)
-async def regenerate_recovery_codes(
-    form_data: TotpPasswordForm,
-    session_user=Depends(get_current_user),
-    db: AsyncSession = Depends(get_async_session),
-):
-    """A fresh set, when the old ones have been spent or seen by someone else.
-
-    Replacing rather than adding: a code that was on a list someone else has
-    read is not made safe by being joined by new ones.
-    """
-    _totp_available()
-
-    enabled, _sealed, _recovery = await Auths.get_two_factor_by_id(session_user.id, db=db)
-    if not enabled:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=ERROR_MESSAGES.TOTP_NOT_ENABLED)
-
-    if not await Auths.authenticate_user(
-        session_user.email,
-        lambda pw: verify_password(form_data.password, pw),
-        db=db,
-    ):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=ERROR_MESSAGES.INVALID_PASSWORD)
-
-    codes = generate_recovery_codes()
-    await Auths.set_recovery_codes_by_id(session_user.id, await hash_recovery_codes(codes), db=db)
-    return TotpConfirmResponse(recovery_codes=codes)
-
-
-@router.post('/totp/disable', response_model=bool)
-async def disable_totp(
-    form_data: TotpDisableForm,
-    session_user=Depends(get_current_user),
-    db: AsyncSession = Depends(get_async_session),
-):
-    """Turn it off - password *and* a current code.
-
-    The password alone would mean a stolen session could strip the protection
-    it was stolen past. A recovery code counts, which is the way back for
-    someone whose authenticator is gone; if those are gone too, the row in the
-    auth table is the last resort and an administrator has to clear it.
-    """
-    _totp_available()
-
-    enabled, sealed, recovery = await Auths.get_two_factor_by_id(session_user.id, db=db)
-    if not enabled:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=ERROR_MESSAGES.TOTP_NOT_ENABLED)
-
-    if not await Auths.authenticate_user(
-        session_user.email,
-        lambda pw: verify_password(form_data.password, pw),
-        db=db,
-    ):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=ERROR_MESSAGES.INVALID_PASSWORD)
-
-    secret = open_secret(sealed)
-    accepted = bool(secret and verify_totp(secret, form_data.code, time.time()))
-    if not accepted:
-        accepted = await take_recovery_code(form_data.code, recovery) is not None
-    if not accepted:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=ERROR_MESSAGES.TOTP_INVALID)
-
-    return await Auths.disable_two_factor_by_id(session_user.id, db=db)
+    return await create_signin_response(request, user, db, source='oauth')

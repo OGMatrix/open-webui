@@ -6,35 +6,31 @@ import logging
 import os
 import re
 import time
-from typing import Awaitable, Optional, Union
+from typing import Any, Awaitable, Optional, Union
 from urllib.parse import quote
 
 import aiohttp
 import numpy as np
 import requests
+import tiktoken
 from fastapi import HTTPException
-from langchain_classic.retrievers import (
-    ContextualCompressionRetriever,
-    EnsembleRetriever,
-)
-from langchain_core.documents import Document
 from open_webui.config import (
-    RAG_EMBEDDING_CONTENT_PREFIX,
-    RAG_EMBEDDING_PREFIX_FIELD_NAME,
-    RAG_EMBEDDING_QUERY_PREFIX,
+    EMBEDDING_PREFIX_FIELD_NAME,
     VECTOR_DB,
 )
 from open_webui.constants import ERROR_MESSAGES
 from open_webui.env import (
     AIOHTTP_CLIENT_ALLOW_REDIRECTS,
     AIOHTTP_CLIENT_SESSION_SSL,
-    AIOHTTP_CLIENT_TIMEOUT,
+    AIOHTTP_CLIENT_TIMEOUT_EMBEDDING,
     BYPASS_RETRIEVAL_ACCESS_CONTROL,
+    EMBEDDING_MAX_RETRIES,
+    ENABLE_ADMIN_CHAT_ACCESS,
     ENABLE_FORWARD_USER_INFO_HEADERS,
     ENABLE_RETRIEVAL_UNSCOPED_COLLECTIONS,
     MPS_INFERENCE_LOCK,
     OFFLINE_MODE,
-    RAG_SOURCE_METADATA_KEYS,
+    RETRIEVAL_SOURCE_METADATA_KEYS,
     USE_SLIM,
 )
 from open_webui.models.access_grants import AccessGrants
@@ -45,6 +41,7 @@ from open_webui.models.knowledge import Knowledges
 from open_webui.models.notes import Notes
 from open_webui.models.config import Config
 from open_webui.models.users import UserModel
+from open_webui.retrieval.loaders.base import Document
 from open_webui.retrieval.loaders.youtube import YoutubeLoader
 from open_webui.retrieval.vector.async_client import ASYNC_VECTOR_DB_CLIENT
 from open_webui.retrieval.external import retrieve_external_knowledge
@@ -53,25 +50,13 @@ from open_webui.retrieval.vector.main import GetResult, SearchResult
 from open_webui.retrieval.web.utils import get_web_loader
 from open_webui.utils.access_control.files import get_owner_accessible_folder_files, has_access_to_file
 from open_webui.utils.access_control.folders import has_folder_access
+from open_webui.utils.access_control.notes import has_note_access
 from open_webui.utils.headers import get_json_bearer_headers, include_user_info_headers
-from open_webui.utils.misc import get_content_from_message, get_message_list
+from open_webui.utils.misc import bm25_scores, get_content_from_message, get_message_list, strict_match_mime_type
+from open_webui.utils.session_pool import get_session
+from pydantic import BaseModel, ConfigDict
 
 log = logging.getLogger(__name__)
-
-
-from typing import Any
-
-from langchain_core.callbacks import CallbackManagerForRetrieverRun
-from langchain_core.retrievers import BaseRetriever
-
-
-class BM25Retriever(BaseRetriever):
-    docs: list[Document]
-    vectorizer: Any
-    k: int
-
-    def _get_relevant_documents(self, query: str, *, run_manager: CallbackManagerForRetrieverRun) -> list[Document]:
-        return self.vectorizer.get_top_n(query.split(), self.docs, n=self.k)
 
 
 def is_youtube_url(url: str) -> bool:
@@ -79,101 +64,31 @@ def is_youtube_url(url: str) -> bool:
     return re.match(youtube_regex, url) is not None
 
 
-LOADER_CONFIG_KEYS = {
-    'file_max_size': 'rag.file.max_size',
-    'youtube_language': 'rag.youtube_loader_language',
-    'youtube_proxy_url': 'rag.youtube_loader_proxy_url',
-    'web_loader_ssl_verification': 'web.loader.ssl_verification',
-    'web_loader_concurrent_requests': 'web.loader.concurrent_requests',
-    'web_search_trust_env': 'web.search.trust_env',
-    'web_loader_engine': 'web.loader.engine',
-    'web_loader_timeout': 'web.loader.timeout',
-    'playwright_ws_url': 'web.loader.playwright_ws_url',
-    'playwright_timeout': 'web.loader.playwright_timeout',
-    'firecrawl_api_key': 'web.loader.firecrawl_api_key',
-    'firecrawl_api_url': 'web.loader.firecrawl_api_url',
-    'firecrawl_timeout': 'web.loader.firecrawl_timeout',
-    'tavily_api_key': 'web.search.tavily_api_key',
-    'tavily_extract_depth': 'web.search.tavily_extract_depth',
-    'microsoft_web_iq_api_base_url': 'web.search.microsoft_web_iq_api_base_url',
-    'microsoft_web_iq_api_key': 'web.search.microsoft_web_iq_api_key',
-    'microsoft_web_iq_language': 'web.search.microsoft_web_iq_language',
-    'external_web_loader_url': 'web.loader.external_web_loader_url',
-    'external_web_loader_api_key': 'web.loader.external_web_loader_api_key',
-    'CONTENT_EXTRACTION_ENGINE': 'rag.content_extraction_engine',
-    'DATALAB_MARKER_API_KEY': 'rag.datalab_marker_api_key',
-    'DATALAB_MARKER_API_BASE_URL': 'rag.datalab_marker_api_base_url',
-    'DATALAB_MARKER_ADDITIONAL_CONFIG': 'rag.datalab_marker_additional_config',
-    'DATALAB_MARKER_SKIP_CACHE': 'rag.datalab_marker_skip_cache',
-    'DATALAB_MARKER_FORCE_OCR': 'rag.datalab_marker_force_ocr',
-    'DATALAB_MARKER_PAGINATE': 'rag.datalab_marker_paginate',
-    'DATALAB_MARKER_STRIP_EXISTING_OCR': 'rag.datalab_marker_strip_existing_ocr',
-    'DATALAB_MARKER_DISABLE_IMAGE_EXTRACTION': 'rag.datalab_marker_disable_image_extraction',
-    'DATALAB_MARKER_FORMAT_LINES': 'rag.datalab_marker_format_lines',
-    'DATALAB_MARKER_USE_LLM': 'rag.datalab_marker_use_llm',
-    'DATALAB_MARKER_OUTPUT_FORMAT': 'rag.datalab_marker_output_format',
-    'EXTERNAL_DOCUMENT_LOADER_URL': 'rag.external_document_loader_url',
-    'EXTERNAL_DOCUMENT_LOADER_API_KEY': 'rag.external_document_loader_api_key',
-    'EXTERNAL_DOCUMENT_LOADER_HEADERS': 'rag.external_document_loader_headers',
-    'TIKA_SERVER_URL': 'rag.tika_server_url',
-    'TIKA_SERVER_VERSION': 'rag.tika_server_version',
-    'DOCLING_SERVER_URL': 'rag.docling_server_url',
-    'DOCLING_API_KEY': 'rag.docling_api_key',
-    'DOCLING_PARAMS': 'rag.docling_params',
-    'PDF_EXTRACT_IMAGES': 'rag.pdf_extract_images',
-    'PDF_LOADER_MODE': 'rag.pdf_loader_mode',
-    'DOCUMENT_INTELLIGENCE_ENDPOINT': 'rag.document_intelligence_endpoint',
-    'DOCUMENT_INTELLIGENCE_KEY': 'rag.document_intelligence_key',
-    'DOCUMENT_INTELLIGENCE_MODEL': 'rag.document_intelligence_model',
-    'MISTRAL_OCR_API_BASE_URL': 'rag.mistral_ocr_api_base_url',
-    'MISTRAL_OCR_API_KEY': 'rag.mistral_ocr_api_key',
-    'MISTRAL_OCR_USE_BASE64': 'rag.mistral_ocr_use_base64',
-    'PADDLEOCR_VL_BASE_URL': 'rag.paddleocr_vl_base_url',
-    'PADDLEOCR_VL_TOKEN': 'rag.paddleocr_vl_token',
-    'MINERU_API_MODE': 'rag.mineru_api_mode',
-    'MINERU_API_URL': 'rag.mineru_api_url',
-    'MINERU_API_KEY': 'rag.mineru_api_key',
-    'MINERU_API_TIMEOUT': 'rag.mineru_api_timeout',
-    'MINERU_PARAMS': 'rag.mineru_params',
-    'MINERU_FILE_EXTENSIONS': 'rag.mineru_file_extensions',
-}
-
-
-async def get_loader_config():
-    values = await Config.get_many(*LOADER_CONFIG_KEYS.values())
-    return {name: values.get(key) for name, key in LOADER_CONFIG_KEYS.items()}
+async def is_media_content_type(content_type: str | None) -> bool:
+    content_type = content_type or ''
+    stt_supported = await Config.get('audio.stt.supported_content_types', [])
+    return content_type.startswith(('image/', 'video/')) or bool(strict_match_mime_type(stt_supported, content_type))
 
 
 def get_loader(request, url: str, config: dict):
     if is_youtube_url(url):
         return YoutubeLoader(
             url,
-            language=config.get('youtube_language'),
-            proxy_url=config.get('youtube_proxy_url'),
+            language=config['rag.youtube_loader_language'],
+            proxy_url=config['rag.youtube_loader_proxy_url'],
         )
-    return get_web_loader(
-        url,
-        verify_ssl=config.get('web_loader_ssl_verification'),
-        requests_per_second=config.get('web_loader_concurrent_requests'),
-        trust_env=config.get('web_search_trust_env'),
-        loader_config=config,
-    )
+    return get_web_loader(url, config)
 
 
-def build_loader_from_config(request, config: dict):
-    """Build a Loader instance with the admin's configured extraction engine settings."""
+def build_loader_from_config(config: dict):
+    """Build a document loader with the shared retrieval settings."""
     from open_webui.retrieval.loaders.main import Loader
 
-    loader_config = {key: config.get(key) for key in LOADER_CONFIG_KEYS if key.isupper()}
-    loader_config['FILE_MAX_SIZE'] = config.get('file_max_size')
-    return Loader(
-        engine=loader_config['CONTENT_EXTRACTION_ENGINE'],
-        **{key: value for key, value in loader_config.items() if key != 'CONTENT_EXTRACTION_ENGINE'},
-    )
+    return Loader(config)
 
 
 def _extract_text_from_binary_response(
-    request, response: requests.Response, url: str, loader_config: dict
+    request, response: requests.Response, url: str, config: dict
 ) -> tuple[str, list]:
     """Download response body to a temp file and extract text using the Loader pipeline."""
     import mimetypes
@@ -195,10 +110,13 @@ def _extract_text_from_binary_response(
     if not filename or '.' not in filename:
         ext = mimetypes.guess_extension(content_type) or ''
         filename = f'download{ext}'
+    elif not mimetypes.guess_type(filename)[0] and content_type != 'application/octet-stream':
+        # The dot in names like arXiv's 1706.03762 is not an extension.
+        filename += mimetypes.guess_extension(content_type) or ''
 
     suffix = '.' + filename.split('.')[-1].lower() if '.' in filename else ''
 
-    max_size = loader_config.get('file_max_size')
+    max_size = config['rag.file.max_size']
     max_bytes = int(max_size) * 1024 * 1024 if max_size else 0
 
     tmp_fd, tmp_path = tempfile.mkstemp(suffix=suffix)
@@ -212,7 +130,7 @@ def _extract_text_from_binary_response(
                     raise ValueError(ERROR_MESSAGES.FILE_TOO_LARGE(size=f'{max_size} MB'))
                 tmp.write(chunk)
 
-        loader = build_loader_from_config(request, loader_config)
+        loader = build_loader_from_config(config)
         docs = loader.load(filename, content_type, tmp_path)
         for doc in docs:
             doc.metadata['source'] = url
@@ -242,29 +160,85 @@ def _is_text_content_type(content_type: str) -> bool:
     return ct.endswith(('+xml', '+json'))
 
 
-async def get_content_from_url(request, url: str) -> str:
-    loader_config = await get_loader_config()
+async def get_content_from_url(request, url: str, *, config: dict | None = None) -> tuple[str, list]:
+    if config is None:
+        config = await Config.get_many(
+            'rag.content_extraction_engine',
+            'rag.datalab_marker_additional_config',
+            'rag.datalab_marker_api_base_url',
+            'rag.datalab_marker_api_key',
+            'rag.datalab_marker_disable_image_extraction',
+            'rag.datalab_marker_force_ocr',
+            'rag.datalab_marker_format_lines',
+            'rag.datalab_marker_output_format',
+            'rag.datalab_marker_paginate',
+            'rag.datalab_marker_skip_cache',
+            'rag.datalab_marker_strip_existing_ocr',
+            'rag.datalab_marker_use_llm',
+            'rag.docling_api_key',
+            'rag.docling_api_timeout',
+            'rag.docling_params',
+            'rag.docling_server_url',
+            'rag.document_intelligence_endpoint',
+            'rag.document_intelligence_key',
+            'rag.document_intelligence_model',
+            'web.loader.ssl_verification',
+            'web.search.exa_api_key',
+            'rag.external_document_loader_api_key',
+            'rag.external_document_loader_headers',
+            'rag.external_document_loader_url',
+            'web.loader.external_web_loader_api_key',
+            'web.loader.external_web_loader_url',
+            'rag.file.max_size',
+            'web.loader.firecrawl_api_url',
+            'web.loader.firecrawl_api_key',
+            'web.loader.firecrawl_timeout',
+            'web.search.microsoft_web_iq_api_base_url',
+            'web.search.microsoft_web_iq_api_key',
+            'web.search.microsoft_web_iq_language',
+            'rag.mineru_api_key',
+            'rag.mineru_api_mode',
+            'rag.mineru_api_timeout',
+            'rag.mineru_api_url',
+            'rag.mineru_file_extensions',
+            'rag.mineru_params',
+            'rag.mistral_ocr_api_base_url',
+            'rag.mistral_ocr_api_key',
+            'rag.mistral_ocr_params',
+            'rag.mistral_ocr_use_base64',
+            'rag.paddleocr_vl_base_url',
+            'rag.paddleocr_vl_token',
+            'rag.pdf_extract_images',
+            'rag.pdf_loader_mode',
+            'web.loader.playwright_timeout',
+            'web.loader.playwright_ws_url',
+            'web.search.tavily_api_key',
+            'web.search.tavily_extract_depth',
+            'rag.tika_server_url',
+            'rag.tika_server_version',
+            'web.loader.concurrent_requests',
+            'web.loader.engine',
+            'web.loader.timeout',
+            'web.search.trust_env',
+            'rag.youtube_loader_language',
+            'rag.youtube_loader_proxy_url',
+        )
 
     # The rest of this function performs synchronous, blocking work: an SSRF-guarded
     # `requests` probe and a synchronous document loader (`loader.load()`). Run it in a
     # worker thread so the event loop stays free while waiting on network/parsing.
-    return await asyncio.to_thread(_get_content_from_url_sync, request, url, loader_config)
+    return await asyncio.to_thread(_get_content_from_url_sync, request, url, config)
 
 
-def _get_content_from_url_sync(request, url: str, loader_config):
-    from open_webui.retrieval.web.utils import validate_url, get_ssrf_safe_requests_session
+def _get_content_from_url_sync(request, url: str, config: dict):
+    from open_webui.retrieval.web.utils import WEB_LOADER_HEADERS, validate_url, get_ssrf_safe_requests_session
 
     # Validate URL before making any request (blocks private IPs, non-HTTP, filter list)
     validate_url(url)
 
-    # YouTube URLs (including youtu.be short links) should go straight to
-    # YoutubeLoader, which uses youtube-transcript-api and never needs the
-    # HTTP response body.  Probing the URL first is harmful for short URLs:
-    # youtu.be returns a 303 redirect with Content-Type: application/binary
-    # when allow_redirects=False, causing the binary-content path to run
-    # and produce empty docs → HTTP 400.
+    # Send YouTube URLs directly to YoutubeLoader; probing youtu.be can misclassify its 303 as binary.
     if is_youtube_url(url):
-        loader = get_loader(request, url, loader_config)
+        loader = get_loader(request, url, config)
         docs = loader.load()
         content = ' '.join([doc.page_content for doc in docs])
         return content, docs
@@ -277,6 +251,9 @@ def _get_content_from_url_sync(request, url: str, loader_config):
     try:
         # Probe through the connect-time SSRF guard; bare requests.get re-resolves (DNS-rebinding gap).
         session = get_ssrf_safe_requests_session()
+        # Match the web loader's request, or sites that block unknown clients make a file look like a web page.
+        session.headers = WEB_LOADER_HEADERS
+        session.verify = config['web.loader.ssl_verification']
         response = session.get(url, stream=True, timeout=30, allow_redirects=AIOHTTP_CLIENT_ALLOW_REDIRECTS)
         response.raise_for_status()
         content_type = response.headers.get('Content-Type', '')
@@ -288,14 +265,14 @@ def _get_content_from_url_sync(request, url: str, loader_config):
     if response is None or _is_text_content_type(content_type):
         if response is not None:
             response.close()
-        loader = get_loader(request, url, loader_config)
+        loader = get_loader(request, url, config)
         docs = loader.load()
         content = ' '.join([doc.page_content for doc in docs])
         return content, docs
 
     # Binary content (PDF, DOCX, XLSX, PPTX, etc.) — download and extract
     try:
-        return _extract_text_from_binary_response(request, response, url, loader_config)
+        return _extract_text_from_binary_response(request, response, url, config)
     finally:
         response.close()
 
@@ -308,37 +285,31 @@ def _content_hash(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-class VectorSearchRetriever(BaseRetriever):
-    collection_name: Any
-    embedding_function: Any
-    top_k: int
+def _bm25_search(
+    collection_result: GetResult,
+    query: str,
+    k: int,
+    enable_enriched_texts: bool,
+) -> list[Document]:
+    original_texts = collection_result.documents[0]
+    metadatas = [
+        {**meta, CHUNK_HASH_KEY: _content_hash(original_texts[idx])}
+        for idx, meta in enumerate(collection_result.metadatas[0])
+    ]
+    bm25_texts = get_enriched_texts(collection_result) if enable_enriched_texts else original_texts
+    scores = bm25_scores([text.split() for text in bm25_texts], query.split())
+    ranked = sorted(range(len(bm25_texts)), key=scores.__getitem__, reverse=True)[:k]
+    return [Document(page_content=bm25_texts[idx], metadata=metadatas[idx]) for idx in ranked]
 
-    def _get_relevant_documents(self, query: str, *, run_manager: CallbackManagerForRetrieverRun) -> list[Document]:
-        """Get documents relevant to a query.
 
-        Args:
-            query: String to find relevant documents for.
-            run_manager: The callback handler to use.
-
-        Returns:
-            List of relevant documents.
-        """
-        return []
-
-    async def _aget_relevant_documents(
-        self,
-        query: str,
-        *,
-        run_manager: CallbackManagerForRetrieverRun,
-    ) -> list[Document]:
-        embedding = await self.embedding_function(query, RAG_EMBEDDING_QUERY_PREFIX)
-        result = await ASYNC_VECTOR_DB_CLIENT.search(
-            collection_name=self.collection_name,
-            vectors=[embedding],
-            limit=self.top_k,
-        )
-
-        return _search_result_to_documents(result)
+async def _vector_search(collection_name: str, query: str, embedding_function: Any, k: int) -> list[Document]:
+    embedding = await embedding_function(query, await Config.get('rag.embedding_query_prefix'))
+    result = await ASYNC_VECTOR_DB_CLIENT.search(
+        collection_name=collection_name,
+        vectors=[embedding],
+        limit=k,
+    )
+    return _search_result_to_documents(result)
 
 
 def query_doc(collection_name: str, query_embedding: list[float], k: int, user: UserModel = None):
@@ -350,7 +321,7 @@ def query_doc(collection_name: str, query_embedding: list[float], k: int, user: 
     )
 
     if result:
-        log.info('query_doc:result %s %s', result.ids, result.metadatas)
+        log.debug('query_doc:result %s %s', result.ids, result.metadatas)
 
     return result
 
@@ -361,7 +332,7 @@ def get_doc(collection_name: str, user: UserModel = None):
         result = get_vector_db_client().get(collection_name=collection_name)
 
         if result:
-            log.info('query_doc:result %s %s', result.ids, result.metadatas)
+            log.debug('query_doc:result %s %s', result.ids, result.metadatas)
 
         return result
     except Exception as e:
@@ -427,6 +398,22 @@ def _supports_native_hybrid_search() -> bool:
     return callable(getattr(ASYNC_VECTOR_DB_CLIENT, 'hybrid_search', None))
 
 
+def _distance_sort_key(item: tuple[float | None, Any, Any]) -> float:
+    return float('-inf') if item[0] is None else item[0]
+
+
+def _reciprocal_rank_fusion(doc_lists: list[list[Document]], weights: list[float]) -> list[Document]:
+    rank_constant = 60
+    rrf_scores = {}
+    unique_docs = {}
+    for doc_list, weight in zip(doc_lists, weights):
+        for rank, doc in enumerate(doc_list, start=1):
+            doc_hash = doc.metadata[CHUNK_HASH_KEY]
+            rrf_scores[doc_hash] = rrf_scores.get(doc_hash, 0.0) + weight / (rank + rank_constant)
+            unique_docs.setdefault(doc_hash, doc)
+    return [unique_docs[doc_hash] for doc_hash in sorted(rrf_scores, key=rrf_scores.__getitem__, reverse=True)]
+
+
 async def query_doc_with_native_hybrid_search(
     collection_name: str,
     query: str,
@@ -443,7 +430,7 @@ async def query_doc_with_native_hybrid_search(
 
         query_vectors = []
         if hybrid_bm25_weight < 1:
-            query_vectors = [await embedding_function(query, RAG_EMBEDDING_QUERY_PREFIX)]
+            query_vectors = [await embedding_function(query, await Config.get('rag.embedding_query_prefix'))]
 
         result = await ASYNC_VECTOR_DB_CLIENT.hybrid_search(
             collection_name=collection_name,
@@ -472,7 +459,7 @@ async def query_doc_with_native_hybrid_search(
         metadatas = [d.metadata for d in compressed]
 
         if k < k_reranker:
-            sorted_items = sorted(zip(distances, documents, metadatas), key=lambda x: x[0], reverse=True)
+            sorted_items = sorted(zip(distances, documents, metadatas), key=_distance_sort_key, reverse=True)
             sorted_items = sorted_items[:k]
 
             if sorted_items:
@@ -536,47 +523,22 @@ async def query_doc_with_hybrid_search(
 
     log.debug('query_doc_with_hybrid_search:doc %s', collection_name)
 
-    original_texts = collection_result.documents[0]
-    bm25_metadatas = [
-        {**meta, CHUNK_HASH_KEY: _content_hash(original_texts[idx])}
-        for idx, meta in enumerate(collection_result.metadatas[0])
-    ]
-
-    bm25_texts = get_enriched_texts(collection_result) if enable_enriched_texts else original_texts
-
-    from rank_bm25 import BM25Okapi
-
-    bm25_retriever = BM25Retriever(
-        docs=[Document(page_content=text, metadata=meta) for text, meta in zip(bm25_texts, bm25_metadatas)],
-        vectorizer=BM25Okapi([text.split() for text in bm25_texts]),
-        k=k,
-    )
-
-    vector_search_retriever = VectorSearchRetriever(
-        collection_name=collection_name,
-        embedding_function=embedding_function,
-        top_k=k,
-    )
-
     # Use CHUNK_HASH_KEY for dedup so enriched BM25 texts don't defeat RRF
     if hybrid_bm25_weight <= 0:
-        ensemble_retriever = EnsembleRetriever(
-            retrievers=[vector_search_retriever],
-            weights=[1.0],
-            id_key=CHUNK_HASH_KEY,
-        )
+        tasks = [_vector_search(collection_name, query, embedding_function, k)]
+        weights = [1.0]
     elif hybrid_bm25_weight >= 1:
-        ensemble_retriever = EnsembleRetriever(
-            retrievers=[bm25_retriever],
-            weights=[1.0],
-            id_key=CHUNK_HASH_KEY,
-        )
+        tasks = [asyncio.to_thread(_bm25_search, collection_result, query, k, enable_enriched_texts)]
+        weights = [1.0]
     else:
-        ensemble_retriever = EnsembleRetriever(
-            retrievers=[bm25_retriever, vector_search_retriever],
-            weights=[hybrid_bm25_weight, 1.0 - hybrid_bm25_weight],
-            id_key=CHUNK_HASH_KEY,
-        )
+        tasks = [
+            asyncio.to_thread(_bm25_search, collection_result, query, k, enable_enriched_texts),
+            _vector_search(collection_name, query, embedding_function, k),
+        ]
+        weights = [hybrid_bm25_weight, 1.0 - hybrid_bm25_weight]
+
+    doc_lists = await asyncio.gather(*tasks)
+    fused_docs = _reciprocal_rank_fusion(doc_lists, weights)
 
     compressor = RerankCompressor(
         embedding_function=embedding_function,
@@ -585,19 +547,15 @@ async def query_doc_with_hybrid_search(
         r_score=r,
     )
 
-    compression_retriever = ContextualCompressionRetriever(
-        base_compressor=compressor, base_retriever=ensemble_retriever
-    )
+    result = await compressor.acompress_documents(fused_docs, query)
 
-    result = await compression_retriever.ainvoke(query)
-
-    distances = [d.metadata.get('score') for d in result]
-    documents = [d.page_content for d in result]
-    metadatas = [d.metadata for d in result]
+    distances = [doc.metadata.get('score') for doc in result]
+    documents = [doc.page_content for doc in result]
+    metadatas = [doc.metadata for doc in result]
 
     # retrieve only min(k, k_reranker) items, sort and cut by distance if k < k_reranker
     if k < k_reranker:
-        sorted_items = sorted(zip(distances, documents, metadatas), key=lambda x: x[0], reverse=True)
+        sorted_items = sorted(zip(distances, documents, metadatas), key=_distance_sort_key, reverse=True)
         sorted_items = sorted_items[:k]
 
         if sorted_items:
@@ -611,7 +569,7 @@ async def query_doc_with_hybrid_search(
         'metadatas': [metadatas],
     }
 
-    log.info('query_doc_with_hybrid_search:result %s %s', result['metadatas'], result['distances'])
+    log.debug('query_doc_with_hybrid_search:result %s %s', result['metadatas'], result['distances'])
     return result
 
 
@@ -661,12 +619,13 @@ def merge_and_sort_query_results(query_results: list[dict], k: int) -> dict:
                     continue  # if doc is new, no further comparison is needed
 
                 # if doc is alredy in, but new distance is better, update
-                if distance > combined[doc_hash][0]:
+                existing_distance = combined[doc_hash][0]
+                if distance is not None and (existing_distance is None or distance > existing_distance):
                     combined[doc_hash] = (distance, document, metadata)
 
     combined = list(combined.values())
     # Sort the list based on distances
-    combined.sort(key=lambda x: x[0], reverse=True)
+    combined.sort(key=_distance_sort_key, reverse=True)
 
     # Slice to keep only the top k elements
     sorted_distances, sorted_documents, sorted_metadatas = zip(*combined[:k]) if combined else ([], [], [])
@@ -702,9 +661,11 @@ async def query_collection(
     queries: list[str],
     embedding_function,
     k: int,
+    user: UserModel | None = None,
 ) -> dict:
     config = await Config.get_many(
         'rag.enable_hybrid_search',
+        'rag.embedding_query_prefix',
         'rag.top_k_reranker',
         'rag.relevance_threshold',
         'rag.hybrid_bm25_weight',
@@ -713,11 +674,7 @@ async def query_collection(
     # When request is provided, try hybrid search + reranking if enabled
     if request and config.get('rag.enable_hybrid_search'):
         try:
-            reranking_function = (
-                (lambda query, documents: request.app.state.RERANKING_FUNCTION(query, documents))
-                if request.app.state.RERANKING_FUNCTION
-                else None
-            )
+            reranking_function = await get_app_reranking_function(request.app, user)
             return await query_collection_with_hybrid_search(
                 collection_names=collection_names,
                 queries=queries,
@@ -758,7 +715,7 @@ async def query_collection(
         return {'distances': [[]], 'documents': [[]], 'metadatas': [[]]}
 
     # Generate all query embeddings (in one call)
-    query_embeddings = await embedding_function(queries, prefix=RAG_EMBEDDING_QUERY_PREFIX)
+    query_embeddings = await embedding_function(queries, prefix=config['rag.embedding_query_prefix'])
     log.debug('query_collection: processing %s queries across %s collections', len(queries), len(collection_names))
 
     task_results = await asyncio.gather(
@@ -823,11 +780,7 @@ async def query_collection_with_hybrid_search(
         if native_task_results and all(result is not None for result in native_task_results):
             return merge_and_sort_query_results(native_task_results, k=k)
 
-    # Fetch every collection's contents once up front so the
-    # per-query/per-document loop below can reuse them. Each fetch
-    # offloads to a worker thread, so run them concurrently with
-    # `asyncio.gather` instead of awaiting them serially — otherwise
-    # latency scales linearly with `len(collection_names)`.
+    # Fetch collections concurrently once, then reuse the results across queries and documents.
     log.debug(
         'query_collection_with_hybrid_search: prefetching %d collections',
         len(collection_names),
@@ -838,11 +791,12 @@ async def query_collection_with_hybrid_search(
             return name, await ASYNC_VECTOR_DB_CLIENT.get(collection_name=name)
         except Exception as e:
             log.exception(f'Failed to fetch collection {name}: {e}')
+            failed_collection_names.add(name)
             return name, None
 
     collection_results = dict(await asyncio.gather(*(_fetch_collection(name) for name in collection_names)))
 
-    log.info('Starting hybrid search for %s queries in %s collections...', len(queries), len(collection_names))
+    log.debug('Starting hybrid search for %s queries in %s collections...', len(queries), len(collection_names))
 
     async def process_query(collection_name, query):
         try:
@@ -896,6 +850,9 @@ async def query_collection_with_hybrid_search(
     return merge_and_sort_query_results(results, k=k)
 
 
+EMBEDDING_RETRY_STATUS_CODES = {429, 500, 502, 503, 504}
+
+
 def generate_openai_batch_embeddings(
     model: str,
     texts: list[str],
@@ -906,8 +863,8 @@ def generate_openai_batch_embeddings(
 ) -> list[list[float]]:
     log.debug('generate_openai_batch_embeddings:model %s batch size: %s', model, len(texts))
     json_data = {'input': texts, 'model': model}
-    if isinstance(RAG_EMBEDDING_PREFIX_FIELD_NAME, str) and isinstance(prefix, str):
-        json_data[RAG_EMBEDDING_PREFIX_FIELD_NAME] = prefix
+    if isinstance(EMBEDDING_PREFIX_FIELD_NAME, str) and isinstance(prefix, str):
+        json_data[EMBEDDING_PREFIX_FIELD_NAME] = prefix
 
     headers = get_json_bearer_headers(key)
     if ENABLE_FORWARD_USER_INFO_HEADERS and user:
@@ -936,28 +893,27 @@ async def agenerate_openai_batch_embeddings(
 ) -> list[list[float]]:
     log.debug('agenerate_openai_batch_embeddings:model %s batch size: %s', model, len(texts))
     form_data = {'input': texts, 'model': model}
-    if isinstance(RAG_EMBEDDING_PREFIX_FIELD_NAME, str) and isinstance(prefix, str):
-        form_data[RAG_EMBEDDING_PREFIX_FIELD_NAME] = prefix
+    if isinstance(EMBEDDING_PREFIX_FIELD_NAME, str) and isinstance(prefix, str):
+        form_data[EMBEDDING_PREFIX_FIELD_NAME] = prefix
 
     headers = get_json_bearer_headers(key)
     if ENABLE_FORWARD_USER_INFO_HEADERS and user:
         headers = include_user_info_headers(headers, user)
 
-    async with aiohttp.ClientSession(
-        trust_env=True, timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT)
-    ) as session:
-        async with session.post(
-            f'{url}/embeddings',
-            headers=headers,
-            json=form_data,
-            ssl=AIOHTTP_CLIENT_SESSION_SSL,
-        ) as r:
-            r.raise_for_status()
-            data = await r.json()
-            if 'data' in data:
-                return [item['embedding'] for item in data['data']]
-            else:
-                raise ValueError("Unexpected OpenAI embeddings response: missing 'data' key")
+    session = await get_session()
+    async with session.post(
+        f'{url}/embeddings',
+        headers=headers,
+        json=form_data,
+        ssl=AIOHTTP_CLIENT_SESSION_SSL,
+        timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT_EMBEDDING),
+    ) as r:
+        r.raise_for_status()
+        data = await r.json()
+        if 'data' in data:
+            return [item['embedding'] for item in data['data']]
+        else:
+            raise ValueError("Unexpected OpenAI embeddings response: missing 'data' key")
 
 
 def generate_azure_openai_batch_embeddings(
@@ -971,8 +927,8 @@ def generate_azure_openai_batch_embeddings(
 ) -> list[list[float]]:
     log.debug('generate_azure_openai_batch_embeddings:deployment %s batch size: %s', model, len(texts))
     json_data = {'input': texts}
-    if isinstance(RAG_EMBEDDING_PREFIX_FIELD_NAME, str) and isinstance(prefix, str):
-        json_data[RAG_EMBEDDING_PREFIX_FIELD_NAME] = prefix
+    if isinstance(EMBEDDING_PREFIX_FIELD_NAME, str) and isinstance(prefix, str):
+        json_data[EMBEDDING_PREFIX_FIELD_NAME] = prefix
 
     url = f'{url}/openai/deployments/{model}/embeddings?api-version={version}'
 
@@ -1013,8 +969,8 @@ async def agenerate_azure_openai_batch_embeddings(
 ) -> list[list[float]]:
     log.debug('agenerate_azure_openai_batch_embeddings:deployment %s batch size: %s', model, len(texts))
     form_data = {'input': texts}
-    if isinstance(RAG_EMBEDDING_PREFIX_FIELD_NAME, str) and isinstance(prefix, str):
-        form_data[RAG_EMBEDDING_PREFIX_FIELD_NAME] = prefix
+    if isinstance(EMBEDDING_PREFIX_FIELD_NAME, str) and isinstance(prefix, str):
+        form_data[EMBEDDING_PREFIX_FIELD_NAME] = prefix
 
     full_url = f'{url}/openai/deployments/{model}/embeddings?api-version={version}'
 
@@ -1025,21 +981,20 @@ async def agenerate_azure_openai_batch_embeddings(
     if ENABLE_FORWARD_USER_INFO_HEADERS and user:
         headers = include_user_info_headers(headers, user)
 
-    async with aiohttp.ClientSession(
-        trust_env=True, timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT)
-    ) as session:
-        async with session.post(
-            full_url,
-            headers=headers,
-            json=form_data,
-            ssl=AIOHTTP_CLIENT_SESSION_SSL,
-        ) as r:
-            r.raise_for_status()
-            data = await r.json()
-            if 'data' in data:
-                return [item['embedding'] for item in data['data']]
-            else:
-                raise ValueError("Unexpected Azure OpenAI embeddings response: missing 'data' key")
+    session = await get_session()
+    async with session.post(
+        full_url,
+        headers=headers,
+        json=form_data,
+        ssl=AIOHTTP_CLIENT_SESSION_SSL,
+        timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT_EMBEDDING),
+    ) as r:
+        r.raise_for_status()
+        data = await r.json()
+        if 'data' in data:
+            return [item['embedding'] for item in data['data']]
+        else:
+            raise ValueError("Unexpected Azure OpenAI embeddings response: missing 'data' key")
 
 
 def generate_ollama_batch_embeddings(
@@ -1052,8 +1007,8 @@ def generate_ollama_batch_embeddings(
 ) -> list[list[float]]:
     log.debug('generate_ollama_batch_embeddings:model %s batch size: %s', model, len(texts))
     json_data = {'input': texts, 'model': model, 'truncate': True}
-    if isinstance(RAG_EMBEDDING_PREFIX_FIELD_NAME, str) and isinstance(prefix, str):
-        json_data[RAG_EMBEDDING_PREFIX_FIELD_NAME] = prefix
+    if isinstance(EMBEDDING_PREFIX_FIELD_NAME, str) and isinstance(prefix, str):
+        json_data[EMBEDDING_PREFIX_FIELD_NAME] = prefix
 
     headers = get_json_bearer_headers(key)
     if ENABLE_FORWARD_USER_INFO_HEADERS and user:
@@ -1085,31 +1040,39 @@ async def agenerate_ollama_batch_embeddings(
 ) -> list[list[float]]:
     log.debug('agenerate_ollama_batch_embeddings:model %s batch size: %s', model, len(texts))
     form_data = {'input': texts, 'model': model, 'truncate': True}
-    if isinstance(RAG_EMBEDDING_PREFIX_FIELD_NAME, str) and isinstance(prefix, str):
-        form_data[RAG_EMBEDDING_PREFIX_FIELD_NAME] = prefix
+    if isinstance(EMBEDDING_PREFIX_FIELD_NAME, str) and isinstance(prefix, str):
+        form_data[EMBEDDING_PREFIX_FIELD_NAME] = prefix
 
     headers = get_json_bearer_headers(key)
     if ENABLE_FORWARD_USER_INFO_HEADERS and user:
         headers = include_user_info_headers(headers, user)
 
-    async with aiohttp.ClientSession(
-        trust_env=True, timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT)
-    ) as session:
-        async with session.post(
-            f'{url}/api/embed',
-            headers=headers,
-            json=form_data,
-            ssl=AIOHTTP_CLIENT_SESSION_SSL,
-        ) as r:
-            if r.status != 200:
-                error_data = await r.json()
+    session = await get_session()
+    async with session.post(
+        f'{url}/api/embed',
+        headers=headers,
+        json=form_data,
+        ssl=AIOHTTP_CLIENT_SESSION_SSL,
+        timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT_EMBEDDING),
+    ) as r:
+        if r.status != 200:
+            try:
+                error_data = await r.json(content_type=None)
                 error_detail = error_data.get('error', str(error_data))
-                raise Exception(f'Ollama embed error ({r.status}): {error_detail}')
-            data = await r.json()
-            if 'embeddings' in data:
-                return data['embeddings']
-            else:
-                raise ValueError("Unexpected Ollama embeddings response: missing 'embeddings' key")
+            except ValueError:
+                error_detail = await r.text()
+            raise aiohttp.ClientResponseError(
+                r.request_info,
+                r.history,
+                status=r.status,
+                message=f'Ollama embed error ({r.status}): {error_detail}',
+                headers=r.headers,
+            )
+        data = await r.json()
+        if 'embeddings' in data:
+            return data['embeddings']
+        else:
+            raise ValueError("Unexpected Ollama embeddings response: missing 'embeddings' key")
 
 
 def get_embedding_function(
@@ -1131,9 +1094,9 @@ def get_embedding_function(
             # Deferred so a missing local model degrades RAG instead of crashing boot.
             if embedding_function is None:
                 raise ValueError(
-                    'No embedding model is loaded. Set RAG_EMBEDDING_MODEL to a valid '
+                    'No embedding model is loaded. Set EMBEDDING_MODEL to a valid '
                     'SentenceTransformer model name, or configure an external '
-                    'RAG_EMBEDDING_ENGINE (ollama, openai, azure_openai).'
+                    'EMBEDDING_ENGINE (ollama, openai, azure_openai).'
                 )
 
             def encode():
@@ -1178,7 +1141,13 @@ def get_embedding_function(
                         tasks = [generate_batch_with_semaphore(batch) for batch in batches]
                     else:
                         tasks = [embedding_function(batch, prefix=prefix, user=user) for batch in batches]
-                    batch_results = await asyncio.gather(*tasks)
+                    tasks = [asyncio.ensure_future(task) for task in tasks]
+                    try:
+                        batch_results = await asyncio.gather(*tasks)
+                    except BaseException:
+                        for task in tasks:
+                            task.cancel()
+                        raise
                 else:
                     log.debug('generate_multiple_async: Processing %s batches sequentially', len(batches))
                     batch_results = []
@@ -1217,51 +1186,64 @@ async def generate_embeddings(
     key = kwargs.get('key', '')
     user = kwargs.get('user')
 
-    if prefix is not None and RAG_EMBEDDING_PREFIX_FIELD_NAME is None:
+    if prefix is not None and EMBEDDING_PREFIX_FIELD_NAME is None:
         if isinstance(text, list):
             text = [f'{prefix}{text_element}' for text_element in text]
         else:
             text = f'{prefix}{text}'
 
-    if engine == 'ollama':
-        embeddings = await agenerate_ollama_batch_embeddings(
-            **{
-                'model': model,
-                'texts': text if isinstance(text, list) else [text],
-                'url': url,
-                'key': key,
-                'prefix': prefix,
-                'user': user,
-            }
-        )
-        if embeddings is None:
-            return None
-        return embeddings[0] if isinstance(text, str) else embeddings
-    elif engine == 'openai':
-        embeddings = await agenerate_openai_batch_embeddings(
-            model, text if isinstance(text, list) else [text], url, key, prefix, user
-        )
-        if embeddings is None:
-            return None
-        return embeddings[0] if isinstance(text, str) else embeddings
-    elif engine == 'azure_openai':
-        azure_api_version = kwargs.get('azure_api_version', '')
-        embeddings = await agenerate_azure_openai_batch_embeddings(
-            model,
-            text if isinstance(text, list) else [text],
-            url,
-            key,
-            azure_api_version,
-            prefix,
-            user,
-        )
-        if embeddings is None:
-            return None
-        return embeddings[0] if isinstance(text, str) else embeddings
+    texts = text if isinstance(text, list) else [text]
+    for attempt in range(EMBEDDING_MAX_RETRIES + 1):
+        try:
+            if engine == 'ollama':
+                embeddings = await agenerate_ollama_batch_embeddings(
+                    **{
+                        'model': model,
+                        'texts': texts,
+                        'url': url,
+                        'key': key,
+                        'prefix': prefix,
+                        'user': user,
+                    }
+                )
+            elif engine == 'openai':
+                embeddings = await agenerate_openai_batch_embeddings(model, texts, url, key, prefix, user)
+            elif engine == 'azure_openai':
+                embeddings = await agenerate_azure_openai_batch_embeddings(
+                    model,
+                    texts,
+                    url,
+                    key,
+                    kwargs.get('azure_api_version', ''),
+                    prefix,
+                    user,
+                )
+            else:
+                return None
+            break
+        except aiohttp.ClientResponseError as e:
+            if e.status not in EMBEDDING_RETRY_STATUS_CODES or attempt == EMBEDDING_MAX_RETRIES:
+                raise
+            try:
+                delay = min(10.0, max(0.0, float(e.headers['Retry-After'])))
+            except (KeyError, TypeError, ValueError):
+                delay = min(8.0, float(2**attempt))
+            log.warning('Embedding request to %s returned HTTP %s; retrying in %.1fs', url, e.status, delay)
+            await asyncio.sleep(delay)
+        except (aiohttp.ClientConnectionError, TimeoutError) as e:
+            if attempt == EMBEDDING_MAX_RETRIES:
+                raise
+            delay = min(8.0, float(2**attempt))
+            log.warning('Embedding request to %s failed; retrying in %.1fs: %r', url, delay, e)
+            await asyncio.sleep(delay)
+
+    if embeddings is None:
+        return None
+    return embeddings[0] if isinstance(text, str) else embeddings
 
 
 def get_reranking_function(reranking_engine, reranking_model, reranking_function, reranking_batch_size=32):
-    if USE_SLIM and reranking_model and reranking_engine != 'external':
+    if USE_SLIM and reranking_model and reranking_engine not in ('external', 'decisions'):
 
         def unavailable(query, documents, user=None):
             raise HTTPException(
@@ -1271,7 +1253,7 @@ def get_reranking_function(reranking_engine, reranking_model, reranking_function
         return unavailable
     if reranking_function is None:
         return None
-    if reranking_engine == 'external':
+    if reranking_engine in ('external', 'decisions'):
         return lambda query, documents, user=None: reranking_function.predict(
             [(query, doc.page_content) for doc in documents], user=user
         )
@@ -1286,6 +1268,67 @@ def get_reranking_function(reranking_engine, reranking_model, reranking_function
         return predict
 
 
+RERANKING_CONFIG_KEYS = (
+    'rag.enable_hybrid_search',
+    'rag.bypass_embedding_and_retrieval',
+    'rag.reranking_engine',
+    'rag.reranking_model',
+    'rag.external_reranker_url',
+    'rag.external_reranker_api_key',
+    'rag.external_reranker_timeout',
+    'rag.reranking_batch_size',
+)
+
+
+async def get_app_reranking_function(app, user=None):
+    """The reranker for the stored settings, bound to user; None scores by embeddings instead.
+
+    An external or Decisions reranker is built per call, so every instance follows config changes.
+    A local model is this instance's app.state.rf.
+    """
+    config = await Config.get_many(*RERANKING_CONFIG_KEYS)
+    if not config['rag.enable_hybrid_search'] or config['rag.bypass_embedding_and_retrieval']:
+        return None
+
+    engine = config['rag.reranking_engine']
+    model = (config['rag.reranking_model'] or '').strip()
+    url = (config['rag.external_reranker_url'] or '').strip()
+    rf = app.state.rf
+    if engine == 'external':
+        from open_webui.retrieval.models.external import ExternalReranker
+
+        timeout = config['rag.external_reranker_timeout']
+        rf = (
+            ExternalReranker(
+                url=url,
+                api_key=config['rag.external_reranker_api_key'],
+                model=model,
+                timeout=int(timeout) if timeout else None,
+            )
+            if model
+            else None
+        )
+    elif engine == 'decisions':
+        from open_webui.retrieval.models.decisions import DecisionsReranker
+
+        timeout = config['rag.external_reranker_timeout']
+        rf = (
+            DecisionsReranker(
+                api_key=config['rag.external_reranker_api_key'],
+                url=url,
+                model=model,
+                timeout=int(timeout) if timeout else None,
+            )
+            if model
+            else None
+        )
+
+    reranking_function = get_reranking_function(engine, model, rf, config['rag.reranking_batch_size'])
+    if reranking_function is None:
+        return None
+    return lambda query, documents: reranking_function(query, documents, user=user)
+
+
 # UUIDs, SHA-256 digests, and prefixed variants thereof all fit [A-Za-z0-9_-].
 # Anything else cannot be a real Open WebUI collection and could break out of
 # a Milvus expression literal.
@@ -1294,6 +1337,45 @@ _SAFE_COLLECTION_NAME_RE = re.compile(r'^[A-Za-z0-9_-]{1,255}$')
 
 def _is_safe_collection_name(name: str) -> bool:
     return isinstance(name, str) and bool(_SAFE_COLLECTION_NAME_RE.match(name))
+
+
+def resolve_collection_names(collection_name: str) -> set[str]:
+    """Names that may share a vector collection after backend normalization."""
+    normalized_name = collection_name.lower().replace('_', '-').strip('-')
+    collection_names = {normalized_name}
+    # Weaviate prepends C to digit-leading names, so both spellings can reach the same collection.
+    if normalized_name[:1].isdigit():
+        collection_names.add(f'c{normalized_name}')
+    elif normalized_name.startswith('c') and normalized_name[1:2].isdigit():
+        collection_names.add(normalized_name[1:])
+    return collection_names
+
+
+async def has_access_to_collection(collection_name: str, user: UserModel, access_type: str) -> bool:
+    """Require access to every recognized collection, preserving the policy for unknown names."""
+    has_authorized_collection = False
+    for resolved_name in resolve_collection_names(collection_name):
+        if resolved_name == 'knowledge-bases':
+            return False
+        if resolved_name.startswith('file-'):
+            has_access = await has_access_to_file(
+                file_id=resolved_name[len('file-') :], access_type=access_type, user=user
+            )
+        elif resolved_name.startswith('user-memory-'):
+            has_access = resolved_name == f'user-memory-{user.id}'
+        elif resolved_name.startswith('web-search-'):
+            has_access = resolved_name.startswith(f'web-search-{user.id}-')
+        else:
+            has_access = await Knowledges.check_access_by_user_id(resolved_name, user.id, permission=access_type)
+            if not has_access and not await Knowledges.get_knowledge_by_id(resolved_name):
+                continue
+
+        # A denied collection must win even when another name is authorized or unscoped names are enabled.
+        if not has_access:
+            return False
+        has_authorized_collection = True
+
+    return has_authorized_collection or ENABLE_RETRIEVAL_UNSCOPED_COLLECTIONS
 
 
 async def filter_accessible_collections(
@@ -1316,6 +1398,8 @@ async def filter_accessible_collections(
                           ENABLE_RETRIEVAL_UNSCOPED_COLLECTIONS is True,
                           the name is treated as a legacy/ephemeral
                           collection and allowed.
+
+    Access to every recognized collection is required; unknown names do not override a denial.
     """
     # Applied before the admin bypass — malformed names should never reach the vector store.
     safe_names = {n for n in collection_names if _is_safe_collection_name(n)}
@@ -1331,40 +1415,33 @@ async def filter_accessible_collections(
         return safe_names
 
     validated = set()
-    for name in safe_names:
-        if name == 'knowledge-bases':
-            # System meta-collection — never exposed to non-admins.
-            continue
-        elif name.startswith('file-'):
-            file_id = name[len('file-') :]
-            if await has_access_to_file(file_id=file_id, access_type=access_type, user=user):
-                validated.add(name)
-        elif name.startswith('user-memory-'):
-            if name == f'user-memory-{user.id}':
-                validated.add(name)
-        elif name.startswith('web-search-'):
-            # Ephemeral per-query collections, owner-bound: process_web_search mints
-            # them as web-search-{user.id}-<hash>, so only the creator may read/write.
-            if name.startswith(f'web-search-{user.id}-'):
-                validated.add(name)
-        else:
-            # May be a knowledge-base ID or a legacy/ephemeral collection.
-            # If it IS a KB, enforce access control.  If no such KB
-            # exists, the behaviour depends on
-            # ENABLE_RETRIEVAL_UNSCOPED_COLLECTIONS:
-            #   False (default) — deny (closes the unscoped namespace)
-            #   True  — allow (preserves legacy behaviour)
-            if await Knowledges.check_access_by_user_id(name, user.id, permission=access_type):
-                validated.add(name)
-            elif ENABLE_RETRIEVAL_UNSCOPED_COLLECTIONS and not await Knowledges.get_knowledge_by_id(name):
-                # Not a KB at all — legacy/ephemeral collection, allow
-                validated.add(name)
+    for collection_name in safe_names:
+        if await has_access_to_collection(collection_name, user, access_type):
+            validated.add(collection_name)
     return validated
 
 
 def filter_source_metadata(metadata: dict) -> dict:
-    """Keep only the chunk metadata keys the operator allowed the model to see."""
-    return {key: metadata[key] for key in RAG_SOURCE_METADATA_KEYS if metadata.get(key) is not None}
+    """Keep allowed metadata; expose uploaded-file pages as 1-based for the model."""
+    result = {key: metadata[key] for key in RETRIEVAL_SOURCE_METADATA_KEYS if metadata.get(key) is not None}
+    if metadata.get('file_id') and not metadata.get('external'):
+        page = result.get('page')
+        if type(page) is float and page.is_integer():
+            page = int(page)
+        if type(page) is int and page >= 0:
+            result['page'] = page + 1
+    return result
+
+
+TIKTOKEN_DISALLOWED_SPECIAL = ()
+
+
+def is_full_text(content: str, config: dict) -> bool:
+    threshold = config.get('rag.full_context_char_threshold') or 0
+    if threshold and config.get('rag.full_text_threshold_type') == 'token':
+        encoding = tiktoken.get_encoding(config['rag.tiktoken_encoding_name'])
+        return 0 < len(encoding.encode(content, disallowed_special=TIKTOKEN_DISALLOWED_SPECIAL)) <= threshold
+    return 0 < len(content) <= threshold
 
 
 async def get_sources_from_items(
@@ -1383,7 +1460,13 @@ async def get_sources_from_items(
 ):
     log.debug('items: %s %s %s %s %s', items, queries, embedding_function, reranking_function, full_context)
 
-    bypass_embedding_and_retrieval = await Config.get('rag.bypass_embedding_and_retrieval')
+    context_config = await Config.get_many(
+        'rag.bypass_embedding_and_retrieval',
+        'rag.full_context_char_threshold',
+        'rag.full_text_threshold_type',
+        'rag.tiktoken_encoding_name',
+    )
+    bypass_embedding_and_retrieval = context_config.get('rag.bypass_embedding_and_retrieval')
     extracted_collections = []
     query_results = []
     folder_items = set()
@@ -1412,7 +1495,8 @@ async def get_sources_from_items(
             # Raw Text
             # Used during temporary chat file uploads or web page & youtube attachements
 
-            if item.get('context') == 'full':
+            content = (item.get('file') or {}).get('data', {}).get('content') or ''
+            if item.get('context') == 'full' or await asyncio.to_thread(is_full_text, content, context_config):
                 if item.get('file'):
                     # if item has file data, use it
                     query_result = {
@@ -1435,33 +1519,38 @@ async def get_sources_from_items(
                     # Fallback to item content
                     query_result = {
                         'documents': [[item.get('content')]],
-                        'metadatas': [[{'file_id': item.get('id'), 'name': item.get('name')}]],
+                        'metadatas': [[{'name': item.get('name')}]],
                     }
 
         elif item.get('type') == 'note':
             # Note Attached
             note = await Notes.get_note_by_id(item.get('id'))
 
-            if note and (
-                user.role == 'admin'
-                or note.user_id == user.id
-                or await AccessGrants.has_access(
-                    user_id=user.id,
-                    resource_type='note',
-                    resource_id=note.id,
-                    permission='read',
-                )
-            ):
+            if note and (user.role == 'admin' or await has_note_access(user.id, note, 'read')):
                 # User has access to the note
                 query_result = {
-                    'documents': [[note.data.get('content', {}).get('md', '')]],
-                    'metadatas': [[{'file_id': note.id, 'name': note.title}]],
+                    'documents': [[page['content'].get('md', '') for page in note.data['pages']]],
+                    'metadatas': [
+                        [
+                            {
+                                'file_id': note.id,
+                                'note_id': note.id,
+                                'page_id': page['id'],
+                                'parent_id': page.get('parent_id'),
+                                'name': f'{note.title} / {page["title"]}',
+                                'source': f'/notes/{note.id}?page={page["id"]}',
+                            }
+                            for page in note.data['pages']
+                        ]
+                    ],
                 }
 
         elif item.get('type') == 'chat':
             # Chat Attached
             chat = await Chats.get_chat_by_id(item.get('id'))
-            has_read_access = bool(chat and (user.role == 'admin' or chat.user_id == user.id))
+            has_read_access = bool(
+                chat and ((user.role == 'admin' and ENABLE_ADMIN_CHAT_ACCESS) or chat.user_id == user.id)
+            )
 
             if chat and not has_read_access:
                 has_read_access = await AccessGrants.has_access(
@@ -1545,23 +1634,34 @@ async def get_sources_from_items(
                 # full-context branch above).
                 file_id = item.get('id')
                 if file_id:
-                    if BYPASS_RETRIEVAL_ACCESS_CONTROL:
-                        if item.get('legacy'):
-                            collection_names.append(f'{file_id}')
-                        else:
-                            collection_names.append(f'file-{file_id}')
-                    else:
-                        file_object = await Files.get_file_by_id(file_id)
-                        if file_object and (
+                    file_object = await Files.get_file_by_id(file_id)
+                    if BYPASS_RETRIEVAL_ACCESS_CONTROL or (
+                        file_object
+                        and (
                             user.role == 'admin'
                             or file_object.user_id == user.id
                             or await has_access_to_file(file_id, 'read', user)
                             or ('file', file_id) in folder_items
-                        ):
-                            if item.get('legacy'):
-                                collection_names.append(f'{file_id}')
-                            else:
-                                collection_names.append(f'file-{file_id}')
+                        )
+                    ):
+                        content = (file_object.data or {}).get('content') or '' if file_object else ''
+                        if await asyncio.to_thread(is_full_text, content, context_config):
+                            query_result = {
+                                'documents': [[content]],
+                                'metadatas': [
+                                    [
+                                        {
+                                            'file_id': file_id,
+                                            'name': file_object.filename,
+                                            'source': file_object.filename,
+                                        }
+                                    ]
+                                ],
+                            }
+                        elif item.get('legacy'):
+                            collection_names.append(f'{file_id}')
+                        else:
+                            collection_names.append(f'file-{file_id}')
 
         elif item.get('type') == 'collection':
             # Manual Full Mode Toggle for Collection
@@ -1590,35 +1690,14 @@ async def get_sources_from_items(
 
                 else:
                     if item.get('context') == 'full' or bypass_embedding_and_retrieval:
-                        if knowledge_base and (
-                            user.role == 'admin'
-                            or knowledge_base.user_id == user.id
-                            or await AccessGrants.has_access(
-                                user_id=user.id,
-                                resource_type='knowledge',
-                                resource_id=knowledge_base.id,
-                                permission='read',
-                            )
-                            or ('collection', item.get('id')) in folder_items
-                        ):
-                            files = await Knowledges.get_files_by_id(knowledge_base.id)
-
-                            documents = []
-                            metadatas = []
-                            for file in files:
-                                documents.append(file.data.get('content', ''))
-                                metadatas.append(
-                                    {
-                                        'file_id': file.id,
-                                        'name': file.filename,
-                                        'source': file.filename,
-                                    }
-                                )
-
-                            query_result = {
-                                'documents': [documents],
-                                'metadatas': [metadatas],
-                            }
+                        files = await Knowledges.get_files_by_id(knowledge_base.id)
+                        documents = [(file.data or {}).get('content') or '' for file in files]
+                        query_result = {
+                            'documents': [documents],
+                            'metadatas': [
+                                [{'file_id': file.id, 'name': file.filename, 'source': file.filename} for file in files]
+                            ],
+                        }
                     else:
                         if item.get('legacy'):
                             if BYPASS_RETRIEVAL_ACCESS_CONTROL:
@@ -1688,6 +1767,7 @@ async def get_sources_from_items(
                         queries=queries,
                         embedding_function=embedding_function,
                         k=k,
+                        user=user,
                     )
             except Exception as e:
                 log.exception(e)
@@ -1715,6 +1795,26 @@ async def get_sources_from_items(
                     sources.append(source)
         except Exception as e:
             log.exception(e)
+
+    file_ids = {
+        metadata['file_id']
+        for source in sources
+        for metadata in source['metadata']
+        if isinstance(metadata, dict) and metadata.get('file_id') and not metadata.get('external')
+    }
+    if file_ids:
+        file_names = {
+            file.id: (file.meta or {}).get('name') for file in await Files.get_file_metadatas_by_ids(list(file_ids))
+        }
+        for source in sources:
+            for metadata in source['metadata']:
+                if isinstance(metadata, dict) and metadata.get('external'):
+                    continue
+                file_name = file_names.get(metadata.get('file_id')) if isinstance(metadata, dict) else None
+                if file_name:
+                    if metadata.get('source') == metadata.get('name'):
+                        metadata['source'] = file_name
+                    metadata['name'] = file_name
     return sources
 
 
@@ -1762,9 +1862,6 @@ def get_model_path(model: str, update_model: bool = False):
 import operator
 from typing import Optional, Sequence
 
-from langchain_core.callbacks import Callbacks
-from langchain_core.documents import BaseDocumentCompressor, Document
-
 
 def cosine_similarity(query, documents) -> np.ndarray:
     """Score one query against documents without loading a model runtime."""
@@ -1777,41 +1874,19 @@ def cosine_similarity(query, documents) -> np.ndarray:
     return documents @ query
 
 
-class RerankCompressor(BaseDocumentCompressor):
+class RerankCompressor(BaseModel):
+    model_config = ConfigDict(extra='forbid', arbitrary_types_allowed=True)
+
     embedding_function: Any
     top_n: int
     reranking_function: Any
     r_score: float
 
-    class Config:
-        extra = 'forbid'
-        arbitrary_types_allowed = True
-
-    def compress_documents(
-        self,
-        documents: Sequence[Document],
-        query: str,
-        callbacks: Callbacks | None = None,
-    ) -> Sequence[Document]:
-        """Compress retrieved documents given the query context.
-
-        Args:
-            documents: The retrieved documents.
-            query: The query context.
-            callbacks: Optional callbacks to run during compression.
-
-        Returns:
-            The compressed documents.
-
-        """
-        return []
-
     async def acompress_documents(
         self,
         documents: Sequence[Document],
         query: str,
-        callbacks: Callbacks | None = None,
-    ) -> Sequence[Document]:
+    ) -> list[Document]:
         if not documents:
             return []
         reranking = self.reranking_function is not None
@@ -1820,9 +1895,11 @@ class RerankCompressor(BaseDocumentCompressor):
         if reranking:
             scores = await asyncio.to_thread(self.reranking_function, query, documents)
         else:
-            query_embedding = await self.embedding_function(query, RAG_EMBEDDING_QUERY_PREFIX)
+            query_embedding = await self.embedding_function(query, await Config.get('rag.embedding_query_prefix'))
             doc_texts = [doc.page_content for doc in documents]
-            document_embedding = await self.embedding_function(doc_texts, RAG_EMBEDDING_CONTENT_PREFIX)
+            document_embedding = await self.embedding_function(
+                doc_texts, await Config.get('rag.embedding_content_prefix')
+            )
             scores = cosine_similarity(query_embedding, document_embedding)
 
         if scores is not None:
@@ -1848,4 +1925,10 @@ class RerankCompressor(BaseDocumentCompressor):
             return final_results
         else:
             log.warning('No valid scores found, check your reranking function. Returning original documents.')
-            return documents
+            return [
+                Document(
+                    page_content=doc.page_content,
+                    metadata={key: value for key, value in doc.metadata.items() if key != 'score'},
+                )
+                for doc in documents[: self.top_n]
+            ]

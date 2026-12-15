@@ -6,7 +6,8 @@ from typing import List, Optional
 
 import requests
 from fastapi import HTTPException, status
-from langchain_core.documents import Document
+from open_webui.config import UPLOAD_DIR
+from open_webui.retrieval.loaders.base import Document
 from open_webui.utils.json_codec import JSONCodec
 
 log = logging.getLogger(__name__)
@@ -84,7 +85,7 @@ class DatalabMarkerLoader:
         if self.additional_config and self.additional_config.strip():
             form_data['additional_config'] = self.additional_config
 
-        log.info(
+        log.debug(
             "Datalab Marker POST request parameters: {'filename': '%s', 'mime_type': '%s', **%s}",
             filename,
             mime_type,
@@ -182,7 +183,7 @@ class DatalabMarkerLoader:
         else:
             # Self-hosted direct response - content in "output" field
             if 'output' in result:
-                log.info('Self-hosted Marker returned direct response without polling')
+                log.debug('Self-hosted Marker returned direct response without polling')
                 raw_content = result.get('output')
                 final_result = result
             else:
@@ -208,7 +209,7 @@ class DatalabMarkerLoader:
                 detail='Marker returned empty content',
             )
 
-        marker_output_dir = os.path.join('/app/backend/data/uploads', 'marker_output')
+        marker_output_dir = os.path.join(UPLOAD_DIR, 'marker_output')
         os.makedirs(marker_output_dir, exist_ok=True)
 
         file_ext_map = {'markdown': 'md', 'json': 'json', 'html': 'html'}
@@ -219,7 +220,7 @@ class DatalabMarkerLoader:
         try:
             with open(output_path, 'w', encoding='utf-8') as f:
                 f.write(full_text)
-            log.info('Saved Marker output to: %s', output_path)
+            log.debug('Saved Marker output to: %s', output_path)
         except Exception as e:
             log.warning(f'Failed to write marker output to disk: {e}')
 

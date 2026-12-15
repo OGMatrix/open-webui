@@ -8,6 +8,7 @@
 	import { getPinnedNoteList, toggleNotePinnedStatusById } from '$lib/apis/notes';
 	import NotesIcon from './icons/Notes.svelte';
 	import XMarkIcon from './icons/XMark.svelte';
+	import Tooltip from '$lib/components/common/Tooltip.svelte';
 
 	const i18n = getContext('i18n');
 
@@ -63,7 +64,7 @@
 	{#each sortedPinnedNotes as note (note.id)}
 		<!-- svelte-ignore a11y-no-static-element-interactions -->
 		<div
-			class="flex items-center text-gray-800 dark:text-gray-200 cursor-grab relative group rounded-xl px-2 py-1.5 hover:bg-gray-100 dark:hover:bg-gray-900 transition"
+			class="flex items-center text-base-800 dark:text-base-200 cursor-grab relative group rounded-xl px-2 py-1.5 hover:bg-base-100 dark:hover:bg-base-900 transition"
 			data-id={note.id}
 		>
 			<a
@@ -76,7 +77,7 @@
 						showSidebar.set(false);
 					}
 				}}
-				draggable="false"
+				draggable="true"
 			>
 				<div class="self-center">
 					<NotesIcon className="size-3.5" strokeWidth="1.5" />
@@ -85,17 +86,19 @@
 					{note.title}
 				</div>
 			</a>
-			<button
-				class="hover-reveal self-center p-0.5 hover:bg-gray-200 dark:hover:bg-gray-800 rounded-lg transition"
-				on:click|preventDefault|stopPropagation={async () => {
-					await toggleNotePinnedStatusById(localStorage.token, note.id);
-					const _pinnedNotes = await getPinnedNoteList(localStorage.token).catch(() => []);
-					pinnedNotes.set(_pinnedNotes);
-				}}
-				aria-label={$i18n.t('Unpin')}
-			>
-				<XMarkIcon className="size-3.5" strokeWidth="1.5" />
-			</button>
+			<Tooltip content={$i18n.t('Unpin')} className="flex items-center">
+				<button
+					class="hover-reveal self-center py-0.5 rounded-lg transition hover:text-base-900 dark:hover:text-base-100 text-base-500 dark:text-base-400 px-0"
+					on:click|preventDefault|stopPropagation={async () => {
+						await toggleNotePinnedStatusById(localStorage.token, note.id);
+						const _pinnedNotes = await getPinnedNoteList(localStorage.token).catch(() => []);
+						pinnedNotes.set(_pinnedNotes);
+					}}
+					aria-label={$i18n.t('Unpin')}
+				>
+					<XMarkIcon className="size-3.5" strokeWidth="1.5" />
+				</button>
+			</Tooltip>
 		</div>
 	{/each}
 </div>

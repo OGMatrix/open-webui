@@ -25,6 +25,7 @@
 	export let done = true;
 	export let sourceIds: string[] = [];
 	export let onSourceClick: (...args: any[]) => void = () => {};
+	export let onOpenPath: ((path: string) => void) | null = null;
 
 	/** Rows are only worth pinning the header for once they outrun the viewport. */
 	const STICKY_FROM_ROWS = 8;
@@ -172,6 +173,7 @@
 											{done}
 											{sourceIds}
 											{onSourceClick}
+											{onOpenPath}
 										/>
 									</span>
 									<span
@@ -208,6 +210,7 @@
 											{done}
 											{sourceIds}
 											{onSourceClick}
+											{onOpenPath}
 										/>
 									</div>
 								</td>

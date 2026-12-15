@@ -1,18 +1,39 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from copy import deepcopy
-from typing import Any
+from typing import Annotated, Any, Literal
 
+from fastapi import HTTPException
+from open_webui.models.notifications import emit_changes
+from open_webui.models.comments import delete_resource_comments
 from open_webui.internal.db import Base, JSONField, get_async_db_context
-from open_webui.models.access_grants import AccessGrantModel, AccessGrants
+from open_webui.models.access_grants import AccessGrant, AccessGrantModel, AccessGrants
 from open_webui.models.groups import Groups
+from open_webui.models.model_history import ModelHistories, ModelHistory, model_snapshot
 from open_webui.models.users import User, UserModel, UserResponse, Users
-from open_webui.utils.misc import json_text_variants
+from open_webui.utils.chat_variables import is_nested_too_deep
 from open_webui.utils.validate import validate_image_url
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
-from sqlalchemy import BigInteger, Boolean, Column, String, Text, cast, delete, func, or_, select, update
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationInfo, field_validator, model_validator
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    Column,
+    String,
+    Text,
+    bindparam,
+    case,
+    cast,
+    delete,
+    func,
+    or_,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 log = logging.getLogger(__name__)
@@ -62,13 +83,83 @@ def strip_extracted_content_from_model_knowledge(knowledge: Any) -> Any:
     return sanitized
 
 
-# --- Models DB Schema ---
+# Models DB schema
+
+
+ModelControlKey = Annotated[str, Field(pattern=re.compile(r'^(?!(?:constructor|prototype)\Z)[a-zA-Z][a-zA-Z0-9_-]*\Z'))]
+
+
+class ModelControlOption(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    label: str = Field(pattern=r'\S')
+    params: dict[str, JsonValue]
+
+
+class ModelControl(BaseModel):
+    display: Literal['menu', 'slider'] = Field(default='menu', exclude_if=lambda value: value == 'menu')
+    label: str = Field(pattern=r'\S')
+    description: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    default: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    options: dict[ModelControlKey, ModelControlOption] = Field(min_length=1)
+
+    @model_validator(mode='after')
+    def check_default(self):
+        if self.display == 'slider' and len(self.options) < 2:
+            raise ValueError('A slider needs at least two options.')
+        if self.default is not None and self.default not in self.options:
+            raise ValueError('Default must name an approved option.')
+        return self
 
 
 class ModelParams(BaseModel):
     """Parameters for model inference (temperature, top_p, etc.)."""
 
     model_config = ConfigDict(extra='allow')
+
+    model_controls: dict[ModelControlKey, ModelControl] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
+
+
+class ModelVoice(BaseModel):
+    voice: str | None = Field(default=None, min_length=1, max_length=200, pattern=r'^\S+$')
+
+
+class ModelSubagents(BaseModel):
+    model_ids: list[str] = Field(default_factory=list)
+
+
+class ModelAvatarAnimation(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    file_id: str = Field(pattern=r'^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$')
+
+
+class ModelAvatarGesture(ModelAvatarAnimation):
+    name: str = Field(pattern=r'^[a-z][a-z0-9_]{0,47}$')
+    description: str = Field(min_length=1, max_length=500)
+
+
+class ModelVoiceAvatar(BaseModel):
+    model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
+
+    file_id: str = Field(pattern=r'^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$')
+    states: dict[Literal['idle', 'listening', 'speaking'], ModelAvatarAnimation] = Field(default_factory=dict)
+    gestures: list[ModelAvatarGesture] = Field(default_factory=list, max_length=16)
+
+    @model_validator(mode='before')
+    @classmethod
+    def discard_legacy_movement_settings(cls, value):
+        if isinstance(value, dict):
+            return {key: item for key, item in value.items() if key not in {'preset', 'movement', 'mouth', 'gaze'}}
+        return value
+
+    @model_validator(mode='after')
+    def unique_gestures(self):
+        names = [gesture.name for gesture in self.gestures]
+        if len(set(names)) != len(names) or any(not gesture.description.strip() for gesture in self.gestures):
+            raise ValueError('Gestures need unique names and a description.')
+        return self
 
 
 class ModelMeta(BaseModel):
@@ -80,6 +171,9 @@ class ModelMeta(BaseModel):
     i18n: dict[str, Any] | None = None
     capabilities: dict | None = None
     knowledge: list[Any] | None = None
+    subagents: ModelSubagents | None = None
+    voice: ModelVoice | None = None
+    voice_avatar: ModelVoiceAvatar | None = None
 
     model_config = ConfigDict(extra='allow')
 
@@ -89,7 +183,9 @@ class ModelMeta(BaseModel):
         if v is None:
             return v
         try:
-            return validate_image_url(v, file_only=info.field_name == 'background_image_url')
+            return validate_image_url(
+                v, file_only=info.field_name == 'background_image_url' or str(v).startswith('/api/v1/files/')
+            )
         except ValueError:
             if info.field_name == 'background_image_url':
                 raise
@@ -119,12 +215,14 @@ class Model(Base):
     name = Column(Text)  # human-readable display name
     params = Column(JSONField)  # see ModelParams
     meta = Column(JSONField)  # see ModelMeta
+    version_id = Column(Text, nullable=True)
     is_active = Column(Boolean, default=True)  # soft-disable toggle
     updated_at = Column(BigInteger)  # epoch seconds
     created_at = Column(BigInteger)  # epoch seconds
 
 
 class ModelModel(BaseModel):
+    version_id: str | None = None
     id: str
     user_id: str
     base_model_id: str | None = None
@@ -167,6 +265,8 @@ class ModelAccessListResponse(BaseModel):
 
 
 class ModelForm(BaseModel):
+    commit_message: str | None = None
+
     model_config = ConfigDict(extra='ignore')
 
     id: str = Field(pattern=r'^\S+$')
@@ -176,6 +276,13 @@ class ModelForm(BaseModel):
     params: ModelParams
     access_grants: list[dict] | None = None
     is_active: bool = True
+
+    @field_validator('id', 'base_model_id')
+    @classmethod
+    def exclude_agent_models(cls, value: str | None) -> str | None:
+        if value and value.startswith('agent:'):
+            raise ValueError('Agent models cannot be saved or used as base models.')
+        return value
 
 
 class ModelsTable:
@@ -188,44 +295,90 @@ class ModelsTable:
         access_grants: list[AccessGrantModel] | None = None,
         db: AsyncSession | None = None,
     ) -> ModelModel:
-        if isinstance(model.meta, dict):
-            knowledge = model.meta.get('knowledge')
-            stripped_knowledge = strip_extracted_content_from_model_knowledge(knowledge)
-            if stripped_knowledge != knowledge:
-                model.meta = {**model.meta, 'knowledge': stripped_knowledge}
-                if db is not None:
-                    await db.commit()
-
         model_model = ModelModel.model_validate(model)
         model_model.access_grants = (
             access_grants if access_grants is not None else await self._get_access_grants(model_model.id, db=db)
         )
         return model_model
 
+    async def _write_model(self, session, form, user_id, current=None, production_version_id=None):
+        """Write configuration, history, and grants in the caller's transaction."""
+        data = form.model_dump(exclude={'access_grants', 'commit_message'})
+        if is_nested_too_deep(data['meta']) or is_nested_too_deep(data['params']):
+            raise HTTPException(400, 'Model meta and params are nested too deeply')
+        data['meta'].pop('chat_variables_schema', None)
+        snapshot = model_snapshot(data)
+        if current is None:
+            entry = ModelHistories.new_entry(form.id, snapshot, user_id, commit_message=form.commit_message)
+            current = Model(
+                **data, user_id=user_id, version_id=entry.id, created_at=int(time.time()), updated_at=int(time.time())
+            )
+            session.add_all([current, entry])
+            await AccessGrants.replace_access_grants(session, 'model', form.id, form.access_grants)
+        else:
+            if production_version_id is not None:
+                # Serialize with history deletion before reading the selected snapshot.
+                await session.execute(update(Model).where(Model.id == current.id).values(version_id=Model.version_id))
+                await session.refresh(current)
+            values = {key: value for key, value in data.items() if key != 'id'}
+            # Omitted operational state must not reset a disabled model.
+            if 'is_active' not in form.model_fields_set:
+                values.pop('is_active', None)
+            previous = model_snapshot(
+                {
+                    'name': current.name,
+                    'base_model_id': current.base_model_id,
+                    'params': ModelParams.model_validate(current.params or {}),
+                    'meta': ModelMeta.model_validate(deepcopy(current.meta or {})),
+                }
+            )
+            if production_version_id is not None:
+                entry = (
+                    await session.execute(select(ModelHistory).filter_by(id=production_version_id, model_id=current.id))
+                ).scalar_one_or_none()
+                if entry is None:
+                    raise HTTPException(404, 'Model version not found')
+                values['version_id'] = entry.id
+                values.pop('is_active', None)
+                # Visibility belongs to the live model, not the historical snapshot.
+                values['meta'].pop('hidden', None)
+                if 'hidden' in (current.meta or {}):
+                    values['meta']['hidden'] = current.meta['hidden']
+            elif snapshot != previous:
+                entry = ModelHistories.new_entry(current.id, snapshot, user_id, current.version_id, form.commit_message)
+                session.add(entry)
+                values['version_id'] = entry.id
+            values['updated_at'] = int(time.time())
+            result = await session.execute(
+                update(Model)
+                .where(Model.id == current.id, Model.version_id == current.version_id)
+                .values(**values)
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount != 1:
+                raise HTTPException(409, {'code': 'version_conflict'})
+        return current
+
+    async def _written_model(self, session, model):
+        await session.refresh(model)
+        grants = (
+            (await session.execute(select(AccessGrant).filter_by(resource_type='model', resource_id=model.id)))
+            .scalars()
+            .all()
+        )
+        return await self._to_model_model(model, [AccessGrantModel.model_validate(g) for g in grants])
+
     async def insert_new_model(
         self, form_data: ModelForm, user_id: str, db: AsyncSession | None = None
     ) -> ModelModel | None:
-        try:
-            async with get_async_db_context(db) as db:
-                result = Model(
-                    **{
-                        **form_data.model_dump(exclude={'access_grants'}),
-                        'user_id': user_id,
-                        'created_at': int(time.time()),
-                        'updated_at': int(time.time()),
-                    }
-                )
-                db.add(result)
-                await db.commit()
-                await AccessGrants.set_access_grants('model', result.id, form_data.access_grants, db=db)
-
-                if result:
-                    return await self._to_model_model(result, db=db)
-                else:
-                    return None
-        except Exception as e:
-            log.exception(f'Failed to insert a new model: {e}')
-            return None
+        async with get_async_db_context(db) as session:
+            try:
+                model = await self._write_model(session, form_data, user_id)
+                await session.commit()
+                return await self._written_model(session, model)
+            except Exception:
+                await session.rollback()
+                raise
 
     async def get_all_models(self, db: AsyncSession | None = None) -> list[ModelModel]:
         async with get_async_db_context(db) as db:
@@ -252,7 +405,10 @@ class ModelsTable:
 
             if writable_by_user_id:
                 user_group_ids = {
-                    group.id for group in await Groups.get_groups_by_member_id(writable_by_user_id, db=db)
+                    group.id
+                    for group in await Groups.get_groups_by_member_id(
+                        writable_by_user_id, db=db, include_inherited=True
+                    )
                 }
                 stmt = self._has_permission(
                     db, stmt, {'user_id': writable_by_user_id, 'group_ids': user_group_ids}, permission='write'
@@ -288,24 +444,42 @@ class ModelsTable:
             return models
 
     async def get_model_owner_ids_by_file_id(
-        self, file_id: str, db: AsyncSession | None = None, include_background: bool = False
+        self, file_id: str, owner_id: str, db: AsyncSession | None = None, include_background: bool = False
     ) -> dict[str, str]:
-        """Return model IDs mapped to owner IDs for models referencing the file."""
+        """Find owner_id's file references; include_background adds read-only background/profile/avatar assets."""
         async with get_async_db_context(db) as db:
             # File ids are server-generated uuids, so the text match can only over-match.
             result = await db.execute(
                 select(Model.id, Model.user_id, Model.meta).filter(
-                    Model.base_model_id.is_not(None), cast(Model.meta, String).like(f'%{file_id}%')
+                    (Model.base_model_id.is_not(None) if not include_background else True),
+                    cast(Model.meta, String).like(f'%{file_id}%'),
                 )
             )
             return {
                 model_id: user_id
                 for model_id, user_id, meta in result.all()
-                if any(
-                    isinstance(item, dict) and item.get('type') == 'file' and item.get('id') == file_id
-                    for item in meta.get('knowledge') or []
+                if (
+                    user_id == owner_id
+                    and any(
+                        isinstance(item, dict) and item.get('type') == 'file' and item.get('id') == file_id
+                        for item in meta.get('knowledge') or []
+                    )
                 )
-                or (include_background and meta.get('background_image_url') == f'/api/v1/files/{file_id}/content')
+                or (
+                    include_background
+                    and (
+                        f'/api/v1/files/{file_id}/content'
+                        in (meta.get('background_image_url'), meta.get('profile_image_url'))
+                        or (meta.get('voice_avatar') or {}).get('file_id') == file_id
+                        or any(
+                            asset.get('file_id') == file_id
+                            for asset in (
+                                list((meta.get('voice_avatar') or {}).get('states', {}).values())
+                                + (meta.get('voice_avatar') or {}).get('gestures', [])
+                            )
+                        )
+                    )
+                )
             }
 
     @staticmethod
@@ -344,6 +518,29 @@ class ModelsTable:
             permission=permission,
         )
 
+    @staticmethod
+    def _tag_clause(db, tag: str):
+        """Models tagged *tag*; an empty tag means untagged."""
+        sqlite = db.bind.dialect.name == 'sqlite'
+        if not tag:
+            if sqlite:
+                return func.coalesce(func.json_array_length(Model.meta, '$.tags'), 0) == 0
+            tags = cast(Model.meta, JSON)['tags']
+            return case((func.json_typeof(tags) == 'array', func.json_array_length(tags)), else_=0) == 0
+        # Older rows may store a tag as a plain string instead of {"name": ...}.
+        if sqlite:
+            value = tag.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+            return text(
+                "EXISTS (SELECT 1 FROM json_each(model.meta, '$.tags') t "
+                "WHERE json_type(model.meta, '$.tags') = 'array' "
+                "AND COALESCE(t.atom, json_extract(t.value, '$.name')) LIKE :tag_val ESCAPE '\\')"
+            ).bindparams(bindparam('tag_val', value, unique=True))
+        tags = "CAST(model.meta AS json) -> 'tags'"
+        return text(
+            f"EXISTS (SELECT 1 FROM json_array_elements(CASE WHEN json_typeof({tags}) = 'array' THEN {tags} END) t "
+            "WHERE LOWER(COALESCE(t ->> 'name', t #>> '{}')) = LOWER(:tag_val))"
+        ).bindparams(bindparam('tag_val', tag, unique=True))
+
     async def search_models(
         self,
         user_id: str,
@@ -362,6 +559,7 @@ class ModelsTable:
                     stmt = stmt.filter(
                         or_(
                             Model.name.ilike(f'%{query_key}%'),
+                            Model.id.ilike(f'%{query_key}%'),
                             Model.base_model_id.ilike(f'%{query_key}%'),
                             User.name.ilike(f'%{query_key}%'),
                             User.email.ilike(f'%{query_key}%'),
@@ -375,24 +573,19 @@ class ModelsTable:
                 elif view_option == 'shared':
                     stmt = stmt.filter(Model.user_id != user_id)
 
+                if filter.get('owner_ids'):
+                    stmt = stmt.filter(Model.user_id.in_(filter['owner_ids']))
+
                 # Apply access control filtering
                 stmt = self._has_permission(
                     db,
                     stmt,
                     filter,
-                    permission='read',
+                    permission=filter.get('permission', 'read'),
                 )
 
-                tag = filter.get('tag')
-                if tag:
-                    if db.bind.dialect.name == 'sqlite' and not tag.isascii():
-                        # SQLite's LOWER() is ASCII-only, so match non-ASCII tags exact-case.
-                        meta_text = cast(Model.meta, String)
-                        variants = json_text_variants(tag)
-                    else:
-                        meta_text = func.lower(cast(Model.meta, String))
-                        variants = json_text_variants(tag.lower())
-                    stmt = stmt.filter(or_(*(meta_text.like(f'%"{variant}"%') for variant in variants)))
+                if filter.get('tags'):
+                    stmt = stmt.filter(or_(*(self._tag_clause(db, tag) for tag in filter['tags'])))
 
                 order_by = filter.get('order_by')
                 direction = filter.get('direction')
@@ -415,6 +608,8 @@ class ModelsTable:
 
             else:
                 stmt = stmt.order_by(Model.created_at.desc())
+
+            stmt = stmt.order_by(Model.id)
 
             # Count BEFORE pagination
             count_result = await db.execute(select(func.count()).select_from(stmt.subquery()))
@@ -473,7 +668,7 @@ class ModelsTable:
             )
 
             if not is_admin:
-                user_groups = await Groups.get_groups_by_member_id(user_id, db=db)
+                user_groups = await Groups.get_groups_by_member_id(user_id, db=db, include_inherited=True)
                 user_group_ids = [group.id for group in user_groups]
 
                 filter_dict = {'user_id': user_id}
@@ -498,6 +693,19 @@ class ModelsTable:
                         continue
 
             return tags_set
+
+    async def get_owners(self, filter: dict, db: AsyncSession | None = None) -> list[dict]:
+        """Who owns the models the workspace list shows, for its owner filter."""
+        async with get_async_db_context(db) as db:
+            model_ids = self._has_permission(
+                db, select(Model.id).filter(Model.base_model_id != None), filter, permission='read'
+            )
+            result = await db.execute(
+                select(User.id, User.name)
+                .where(User.id.in_(select(Model.user_id).where(Model.id.in_(model_ids))))
+                .order_by(func.lower(User.name))
+            )
+            return [dict(row) for row in result.mappings()]
 
     async def get_model_by_id(self, id: str, db: AsyncSession | None = None) -> ModelModel | None:
         try:
@@ -541,22 +749,25 @@ class ModelsTable:
             except Exception:
                 return None
 
-    async def update_model_by_id(self, id: str, model: ModelForm, db: AsyncSession | None = None) -> ModelModel | None:
-        try:
-            async with get_async_db_context(db) as db:
-                # update only the fields that are present in the model
-                data = model.model_dump(exclude={'id', 'access_grants'})
-                data['updated_at'] = int(time.time())
-                await db.execute(update(Model).filter_by(id=id).values(**data))
-
-                await db.commit()
-                if model.access_grants is not None:
-                    await AccessGrants.set_access_grants('model', id, model.access_grants, db=db)
-
-                return await self.get_model_by_id(id, db=db)
-        except Exception as e:
-            log.exception(f'Failed to update the model by id {id}: {e}')
-            return None
+    async def update_model_by_id(
+        self,
+        id: str,
+        model: ModelForm,
+        db: AsyncSession | None = None,
+        user_id: str | None = None,
+        production_version_id: str | None = None,
+    ) -> ModelModel | None:
+        async with get_async_db_context(db) as session:
+            try:
+                current = await session.get(Model, id, populate_existing=True)
+                if current is None:
+                    return None
+                await self._write_model(session, model, user_id or current.user_id, current, production_version_id)
+                await session.commit()
+                return await self._written_model(session, current)
+            except Exception:
+                await session.rollback()
+                raise
 
     async def update_model_updated_at_by_id(self, id: str, db: AsyncSession | None = None) -> ModelModel | None:
         try:
@@ -572,81 +783,56 @@ class ModelsTable:
             log.exception(f'Failed to update the model updated_at by id {id}: {e}')
             return None
 
-    async def delete_model_by_id(self, id: str, db: AsyncSession | None = None) -> bool:
-        try:
-            async with get_async_db_context(db) as db:
-                await AccessGrants.revoke_all_access('model', id, db=db)
-                await db.execute(delete(Model).filter_by(id=id))
-                await db.commit()
+    async def _delete_models(self, session, ids):
+        recipients = await delete_resource_comments('model', ids, db=session)
+        await session.execute(
+            delete(AccessGrant).where(AccessGrant.resource_type == 'model', AccessGrant.resource_id.in_(ids))
+        )
+        await session.execute(delete(ModelHistory).where(ModelHistory.model_id.in_(ids)))
+        await session.execute(delete(Model).where(Model.id.in_(ids)))
+        return recipients
 
+    async def delete_model_by_id(self, id: str, db: AsyncSession | None = None) -> bool:
+        async with get_async_db_context(db) as session:
+            try:
+                recipients = await self._delete_models(session, [id])
+                await session.commit()
+                await emit_changes(recipients)
                 return True
-        except Exception:
-            return False
+            except Exception:
+                await session.rollback()
+                raise
 
     async def delete_all_models(self, db: AsyncSession | None = None) -> bool:
-        try:
-            async with get_async_db_context(db) as db:
-                result = await db.execute(select(Model.id))
-                model_ids = [row[0] for row in result.all()]
-                for model_id in model_ids:
-                    await AccessGrants.revoke_all_access('model', model_id, db=db)
-                await db.execute(delete(Model))
-                await db.commit()
-
+        async with get_async_db_context(db) as session:
+            try:
+                ids = (await session.execute(select(Model.id))).scalars().all()
+                recipients = await self._delete_models(session, ids)
+                await session.commit()
+                await emit_changes(recipients)
                 return True
-        except Exception:
-            return False
+            except Exception:
+                await session.rollback()
+                raise
 
     async def sync_models(
         self, user_id: str, models: list[ModelModel], db: AsyncSession | None = None
     ) -> list[ModelModel]:
-        try:
-            async with get_async_db_context(db) as db:
-                # Get existing models
-                result = await db.execute(select(Model))
-                existing_models = result.scalars().all()
-                existing_ids = {model.id for model in existing_models}
-
-                # Prepare a set of new model IDs
-                new_model_ids = {model.id for model in models}
-
-                # Update or insert models
+        async with get_async_db_context(db) as session:
+            try:
+                existing = {model.id: model for model in (await session.execute(select(Model))).scalars()}
+                written = []
                 for model in models:
-                    model_data = {
-                        **model.model_dump(exclude={'access_grants'}),
-                        'user_id': user_id,
-                        'updated_at': int(time.time()),
-                    }
-
-                    if model.id in existing_ids:
-                        await db.execute(update(Model).filter_by(id=model.id).values(**model_data))
-                    else:
-                        db.add(Model(**model_data))
-                    await AccessGrants.set_access_grants('model', model.id, model.access_grants, db=db)
-
-                # Remove models that are no longer present
-                for model in existing_models:
-                    if model.id not in new_model_ids:
-                        await AccessGrants.revoke_all_access('model', model.id, db=db)
-                        await db.delete(model)
-
-                await db.commit()
-
-                result = await db.execute(select(Model))
-                all_models = result.scalars().all()
-                model_ids = [model.id for model in all_models]
-                grants_map = await AccessGrants.get_grants_by_resources('model', model_ids, db=db)
-                return [
-                    await self._to_model_model(
-                        model,
-                        access_grants=grants_map.get(model.id, []),
-                        db=db,
-                    )
-                    for model in all_models
-                ]
-        except Exception as e:
-            log.exception(f'Error syncing models for user {user_id}: {e}')
-            return []
+                    # Imported version IDs are never local history identities.
+                    form = ModelForm(**model.model_dump())
+                    written.append(await self._write_model(session, form, user_id, existing.get(model.id)))
+                recipients = await self._delete_models(session, existing.keys() - {model.id for model in models})
+                await session.commit()
+                await emit_changes(recipients)
+                return [await self._written_model(session, model) for model in written]
+            except Exception:
+                await session.rollback()
+                raise
 
 
 Models = ModelsTable()  # singleton model registry

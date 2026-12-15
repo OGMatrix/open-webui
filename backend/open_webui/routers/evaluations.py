@@ -1,7 +1,7 @@
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.concurrency import run_in_threadpool
 from open_webui.constants import ERROR_MESSAGES
 from open_webui.env import MPS_INFERENCE_LOCK
@@ -9,7 +9,6 @@ from open_webui.events import EVENTS, publish_event
 from open_webui.env import USE_SLIM
 from open_webui.retrieval.utils import cosine_similarity
 from open_webui.internal.db import get_async_session
-from open_webui.models.config import Config
 from open_webui.models.feedbacks import (
     FeedbackForm,
     FeedbackIdResponse,
@@ -30,38 +29,10 @@ log = logging.getLogger(__name__)
 
 router = APIRouter()
 
-EVALUATION_CONFIG_KEYS = {
-    'ENABLE_EVALUATION_ARENA_MODELS': 'evaluation.arena.enable',
-    'EVALUATION_ARENA_MODELS': 'evaluation.arena.models',
-}
+# Let the scales be fair even when our favorite loses,
+# and let a better score never go straight to our heads.
 
-
-async def get_config_values(key_map: dict[str, str]) -> dict:
-    values = await Config.get_many(*key_map.values())
-    return {field: values[storage_key] for field, storage_key in key_map.items() if storage_key in values}
-
-
-# Leaderboard Elo Rating Computation
-# The judgment has already been rendered with grace;
-# the scales have been balanced by a hand that never errs.
-#
-# How it works:
-# 1. Each model starts with a rating of 1000
-# 2. When a user picks a winner between two models, ratings are adjusted:
-#    - Winner gains points, loser loses points
-#    - The amount depends on expected outcome (upset = bigger change)
-# 3. The Elo formula: new_rating = old_rating + K * (actual - expected)
-#    - K=32 controls how much ratings can change per match
-#    - expected = probability of winning based on current ratings
-#
-# Query-based re-ranking (optional):
-#    When a user searches for a topic (e.g., "coding"), we want to show
-#    which models perform best FOR THAT TOPIC. We do this by:
-#    1. Computing semantic similarity between the query and each feedback's tags
-#    2. Using that similarity as a weight in the Elo calculation
-#    3. Feedbacks about "coding" contribute more to the final ranking
-#    4. Feedbacks about unrelated topics (e.g., "cooking") contribute less
-#    This gives topic-specific leaderboards without needing separate data.
+# Elo starts at 1000 with K=32; query similarity optionally weights each match.
 
 import os
 
@@ -277,53 +248,6 @@ async def get_model_history(
     return ModelHistoryResponse(model_id=model_id, history=history)
 
 
-############################
-# GetConfig
-############################
-
-
-@router.get('/config')
-async def get_config(request: Request, user=Depends(get_admin_user)):
-    return await get_config_values(EVALUATION_CONFIG_KEYS)
-
-
-############################
-# UpdateConfig
-############################
-
-
-class UpdateConfigForm(BaseModel):
-    ENABLE_EVALUATION_ARENA_MODELS: Optional[bool] = None
-    EVALUATION_ARENA_MODELS: Optional[list[dict]] = None
-
-
-@router.post('/config')
-async def update_config(
-    request: Request,
-    form_data: UpdateConfigForm,
-    user=Depends(get_admin_user),
-):
-    updates = {}
-    if form_data.ENABLE_EVALUATION_ARENA_MODELS is not None:
-        updates['evaluation.arena.enable'] = form_data.ENABLE_EVALUATION_ARENA_MODELS
-    if form_data.EVALUATION_ARENA_MODELS is not None:
-        updates['evaluation.arena.models'] = form_data.EVALUATION_ARENA_MODELS
-    await Config.upsert(updates)
-    values = await get_config_values(EVALUATION_CONFIG_KEYS)
-    await publish_event(
-        request,
-        EVENTS.CONFIG_UPDATED,
-        actor=user,
-        subject_id='evaluation',
-        data={
-            'keys': list(updates.keys()),
-            'arena_enabled': values.get('ENABLE_EVALUATION_ARENA_MODELS'),
-            'arena_model_count': len(values.get('EVALUATION_ARENA_MODELS') or []),
-        },
-    )
-    return values
-
-
 @router.get('/feedbacks/models', response_model=list[str])
 async def get_feedback_model_ids(user=Depends(get_admin_user), db: AsyncSession = Depends(get_async_session)):
     return await Feedbacks.get_distinct_model_ids(db=db)
@@ -344,7 +268,7 @@ async def delete_all_feedbacks(
     if success:
         await publish_event(
             request,
-            EVENTS.FEEDBACK_DELETED_ALL,
+            EVENTS.FEEDBACK_ALL_DELETED,
             actor=user,
             subject_id='all',
         )
@@ -354,13 +278,12 @@ async def delete_all_feedbacks(
 @router.get('/feedbacks/all/export', response_model=list[FeedbackModel])
 async def export_all_feedbacks(
     model_id: Optional[str] = None,
+    start_date: Optional[int] = Query(None, description='Start timestamp (epoch)'),
+    end_date: Optional[int] = Query(None, description='End timestamp (epoch)'),
     user=Depends(get_admin_user),
     db: AsyncSession = Depends(get_async_session),
 ):
-    feedbacks = await Feedbacks.get_all_feedbacks(db=db)
-    if model_id:
-        feedbacks = [f for f in feedbacks if f.data and f.data.get('model_id') == model_id]
-    return feedbacks
+    return await Feedbacks.get_all_feedbacks(model_id=model_id, start_date=start_date, end_date=end_date, db=db)
 
 
 PAGE_ITEM_COUNT = 30
@@ -388,7 +311,7 @@ async def delete_feedbacks(
     if success:
         await publish_event(
             request,
-            EVENTS.FEEDBACK_DELETED_ALL,
+            EVENTS.FEEDBACK_ALL_DELETED,
             actor=user,
             subject_id=user.id,
             subject_type='user',
@@ -402,6 +325,7 @@ async def get_feedbacks(
     direction: Optional[str] = None,
     page: Optional[int] = 1,
     model_id: Optional[str] = None,
+    query: Optional[str] = None,
     user=Depends(get_admin_user),
     db: AsyncSession = Depends(get_async_session),
 ):
@@ -417,6 +341,8 @@ async def get_feedbacks(
         filter['direction'] = direction
     if model_id:
         filter['model_id'] = model_id
+    if query:
+        filter['query'] = query
 
     result = await Feedbacks.get_feedback_items(filter=filter, skip=skip, limit=limit, db=db)
     return result

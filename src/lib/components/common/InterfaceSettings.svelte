@@ -1,6 +1,13 @@
 <script lang="ts">
-	import { canUseTemporaryChats, isSettingsAdmin } from '$lib/utils/settings-access';
-	import { config, settings, user } from '$lib/stores';
+	import {
+		canRegenerateResponses,
+		canUseCalls,
+		canUseChannels,
+		canUseTemporaryChats,
+		canUseWebSearch,
+		isSettingsAdmin
+	} from '$lib/utils/settings-access';
+	import { config, settings, machines, user, visibleControls } from '$lib/stores';
 	import { onMount, getContext } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import { updateUserInfo } from '$lib/apis/users';
@@ -14,6 +21,7 @@
 		type ReadingWidth
 	} from '$lib/utils/readingComfort';
 	import { canWriteClipboard } from '$lib/utils/mediaAccess';
+	import InterfaceSettingsSection from './InterfaceSettingsSection.svelte';
 
 	import Minus from '$lib/components/icons/Minus.svelte';
 	import Plus from '$lib/components/icons/Plus.svelte';
@@ -32,6 +40,11 @@
 	$: currentSettings = (settingsValue ?? $settings ?? {}) as Record<string, any>;
 	$: externalSettings = settingsValue !== null;
 	$: defaultSettings = ($config?.ui?.default_interface_settings ?? {}) as Record<string, any>;
+	// Defaults apply to every user, so they follow what the instance offers.
+	$: hasMachine =
+		$config?.features?.enable_tool_servers &&
+		(($machines ?? []).some((server) => server.id) ||
+			(externalSettings && $config?.features?.tether));
 
 	let backgroundImageUrl: string | null = null;
 	let inputFiles: FileList | null = null;
@@ -49,8 +62,7 @@
 	let splitLargeChunks = false;
 	let scrollOnBranchChange = true;
 	let scrollOnResponseGeneration = true;
-	let showFilesOnTerminalSelect = true;
-	let terminalFileDisplay: 'sidebar' | 'inline' = 'sidebar';
+	let machineFileDisplay: 'sidebar' | 'inline' = 'sidebar';
 	let userLocation = false;
 
 	// Interface
@@ -63,6 +75,7 @@
 
 	let richTextInput = true;
 	let showFormattingToolbar = false;
+	let showInputSelections = false;
 	let insertPromptAsRichText = false;
 	let promptAutocomplete = false;
 
@@ -90,6 +103,7 @@
 	let expandDetails = false;
 	let showStepsInline = false;
 	let groupToolCalls = false;
+	let collapseIntermediateSteps = false;
 	let chatHoverPreview = true;
 	let renderMarkdownInPreviews = true;
 	let showChatTitleInTab = true;
@@ -124,7 +138,7 @@
 	let iframeSandboxAllowSameOrigin = false;
 	let iframeSandboxAllowForms = true;
 	let iframeSandboxAllowDownloads = true;
-	let terminalPreviewAllowSameOrigin = false;
+	let machinePreviewAllowSameOrigin = false;
 
 	let showManageFloatingActionButtonsModal = false;
 	let showManageImageCompressionModal = false;
@@ -146,14 +160,18 @@
 	/** Film grain, laid over whichever style is running. */
 	let generationGlowGrain = false;
 
-	const settingRowClass = 'flex items-center justify-between gap-2.5';
-	const settingLabelClass = 'min-w-0 text-xs text-gray-600 dark:text-gray-400';
+	const settingRowClass =
+		'group/setting-row has-[button[id$=-control]:enabled]:[&_label]:cursor-pointer has-[button[id$=-control]:disabled]:[&_label]:cursor-not-allowed flex min-h-7 items-center justify-between gap-2.5';
+	const settingLabelClass =
+		'min-w-0 text-xs text-base-800 transition-colors duration-150 group-hover/setting-row:text-base-900 group-focus-within/setting-row:text-base-900 dark:text-base-200 dark:group-hover/setting-row:text-white dark:group-focus-within/setting-row:text-white';
 	const settingControlClass = 'flex shrink-0 items-center justify-end gap-1.5';
-	const sectionHeadingClass = 'mt-4 text-xs text-gray-400 dark:text-gray-600';
-	const firstSectionHeadingClass = 'text-xs text-gray-400 dark:text-gray-600';
-	const settingDescriptionClass = 'mt-1.5 text-[0.6875rem] text-gray-400 dark:text-gray-600';
+	const sectionHeadingClass =
+		'mt-6 mb-1 text-[0.8125rem] font-[450] text-base-900 dark:text-base-100';
+	const firstSectionHeadingClass =
+		'mb-1 text-[0.8125rem] font-[450] text-base-900 dark:text-base-100';
+	const settingDescriptionClass = 'mt-1.5 text-[0.6875rem] text-base-500 dark:text-base-400';
 	const actionButtonClass =
-		'text-xs text-gray-500 transition-colors hover:text-gray-900 dark:text-gray-500 dark:hover:text-white';
+		'text-xs text-base-600 transition-colors hover:text-base-900 dark:text-base-400 dark:hover:text-base-0';
 
 	const hasSettingPath = (source: Record<string, any>, path: string) => {
 		let current: any = source;
@@ -173,6 +191,85 @@
 	const settingPathByState: Record<string, string> = {
 		titleAutoGenerate: 'title.auto'
 	};
+
+	// Settings under each section, for the count shown when sections collapse (admin defaults).
+	const sectionSettingKeys: Record<string, string[]> = {
+		ui: [
+			'copyFormatted',
+			'fontFamily',
+			'generationGlow',
+			'hapticFeedback',
+			'highContrastMode',
+			'showChangelog',
+			'showChatTitleInTab',
+			'showUpdateToast',
+			'textScale',
+			'userLocation'
+		],
+		chat: [
+			'autoFollowUps',
+			'autoTags',
+			'backgroundImageUrl',
+			'chatBubble',
+			'chatDirection',
+			'chatFadeStreamingText',
+			'chatHoverPreview',
+			'collapseCodeBlocks',
+			'collapseIntermediateSteps',
+			'displayMultiModelResponsesInTabs',
+			'enableMessageQueue',
+			'expandDetails',
+			'groupToolCalls',
+			'insertFollowUpPrompt',
+			'insertSuggestionPrompt',
+			'keepFollowUpPrompts',
+			'landingPageMode',
+			'machineFileDisplay',
+			'machinePreviewAllowSameOrigin',
+			'readingWidth',
+			'regenerateMenu',
+			'renderMarkdownInAssistantMessages',
+			'renderMarkdownInPreviews',
+			'renderMarkdownInUserMessages',
+			'responseAutoCopy',
+			'scrollOnBranchChange',
+			'scrollOnResponseGeneration',
+			'showFloatingActionButtons',
+			'showGenerationStats',
+			'showStepsInline',
+			'showUsername',
+			'stylizedPdfExport',
+			'temporaryChatByDefault',
+			'titleAutoGenerate',
+			'toolSuggestions',
+			'webSearch',
+			'widescreenMode'
+		],
+		input: [
+			'ctrlEnterToSend',
+			'insertPromptAsRichText',
+			'largeTextAsFile',
+			'promptAutocomplete',
+			'richTextInput',
+			'showFormattingToolbar',
+			'showInputSelections'
+		],
+		artifacts: [
+			'detectArtifacts',
+			'iframeSandboxAllowDownloads',
+			'iframeSandboxAllowForms',
+			'iframeSandboxAllowSameOrigin',
+			'iframeSandboxAllowScripts'
+		],
+		voice: ['showEmojiInCall', 'voiceInterruption'],
+		file: ['defaultUploadContext', 'imageCompression', 'imageCompressionInChannels']
+	};
+	const configuredCount = (section: string, value: Record<string, any> | null) =>
+		value
+			? sectionSettingKeys[section].filter((key) =>
+					hasSettingPath(value, settingPathByState[key] ?? key)
+				).length
+			: 0;
 
 	const isDefaultSetting = (stateKey: string) => {
 		const path = settingPathByState[stateKey] ?? stateKey;
@@ -221,7 +318,7 @@
 	};
 
 	const toggleResponseAutoCopy = async () => {
-		if (externalSettings) {
+		if (externalSettings || !responseAutoCopy) {
 			saveSettings({ responseAutoCopy: responseAutoCopy });
 			return;
 		}
@@ -287,8 +384,10 @@
 		}
 
 		saveSettings({
-			imageCompressionSize: imageCompressionSize,
-			fontFamily
+			...(isDefaultSetting('imageCompressionSize') ? {} : { imageCompressionSize }),
+			...(isDefaultSetting('fontFamily') && fontFamily === defaultFontFamily()
+				? {}
+				: { fontFamily })
 		});
 	};
 
@@ -385,6 +484,7 @@
 
 		richTextInput = currentSettings?.richTextInput ?? true;
 		showFormattingToolbar = currentSettings?.showFormattingToolbar ?? false;
+		showInputSelections = currentSettings?.showInputSelections ?? false;
 		insertPromptAsRichText = currentSettings?.insertPromptAsRichText ?? false;
 		promptAutocomplete = currentSettings?.promptAutocomplete ?? false;
 
@@ -404,6 +504,7 @@
 		expandDetails = currentSettings?.expandDetails ?? false;
 		showStepsInline = currentSettings?.showStepsInline ?? false;
 		groupToolCalls = currentSettings?.groupToolCalls ?? false;
+		collapseIntermediateSteps = currentSettings?.collapseIntermediateSteps ?? false;
 		chatHoverPreview = currentSettings?.chatHoverPreview ?? true;
 		renderMarkdownInPreviews = currentSettings?.renderMarkdownInPreviews ?? true;
 
@@ -414,8 +515,10 @@
 		splitLargeChunks = currentSettings?.splitLargeChunks ?? false;
 		scrollOnBranchChange = currentSettings?.scrollOnBranchChange ?? true;
 		scrollOnResponseGeneration = currentSettings?.scrollOnResponseGeneration ?? true;
-		showFilesOnTerminalSelect = currentSettings?.showFilesOnTerminalSelect ?? true;
-		terminalFileDisplay = currentSettings?.terminalFileDisplay === 'inline' ? 'inline' : 'sidebar';
+		machineFileDisplay =
+			(currentSettings?.machineFileDisplay ?? currentSettings?.terminalFileDisplay) === 'inline'
+				? 'inline'
+				: 'sidebar';
 
 		temporaryChatByDefault = currentSettings?.temporaryChatByDefault ?? false;
 		chatDirection = currentSettings?.chatDirection ?? 'auto';
@@ -426,7 +529,10 @@
 		iframeSandboxAllowSameOrigin = currentSettings?.iframeSandboxAllowSameOrigin ?? false;
 		iframeSandboxAllowForms = currentSettings?.iframeSandboxAllowForms ?? true;
 		iframeSandboxAllowDownloads = currentSettings?.iframeSandboxAllowDownloads ?? true;
-		terminalPreviewAllowSameOrigin = currentSettings?.terminalPreviewAllowSameOrigin ?? false;
+		machinePreviewAllowSameOrigin =
+			currentSettings?.machinePreviewAllowSameOrigin ??
+			currentSettings?.terminalPreviewAllowSameOrigin ??
+			false;
 
 		stylizedPdfExport = currentSettings?.stylizedPdfExport ?? true;
 
@@ -506,1641 +612,1956 @@
 	}}
 />
 
-<div class="flex flex-col gap-2.5">
-	<h3 class={firstSectionHeadingClass}>
-		{$i18n.t('settings.personal.interface.sections.ui.title')}
-	</h3>
+<!-- Embedded, the sections are collapsible rows stacked without gaps, like the model editor. -->
+<div class="flex flex-col {externalSettings ? '' : 'gap-2'}">
+	<InterfaceSettingsSection
+		title={$i18n.t('settings.personal.interface.sections.ui.title')}
+		headingClass={firstSectionHeadingClass}
+		collapsible={externalSettings}
+		configured={configuredCount('ui', settingsValue)}
+	>
+		<div>
+			<div class={settingRowClass}>
+				<label id="ui-scale-label" class={settingLabelClass} for="ui-scale-label-control">
+					{$i18n.t('settings.personal.interface.uiScale.label')}
+				</label>
 
-	<div>
-		<div class={settingRowClass}>
-			<label id="ui-scale-label" class={settingLabelClass} for="ui-scale-slider">
-				{$i18n.t('settings.personal.interface.uiScale.label')}
-			</label>
-
-			<div class={settingControlClass}>
-				<button
-					class={actionButtonClass}
-					aria-live="polite"
-					type="button"
-					on:click={() => {
-						if (textScale === null || (isDefaultSetting('textScale') && !showTextScaleSlider)) {
-							textScale = textScale ?? defaultSettings.textScale ?? 1;
-							showTextScaleSlider = true;
-						} else {
-							showTextScaleSlider = false;
-							if (!externalSettings) {
-								setTextScale(defaultSettings.textScale ?? 1);
+				<div class={settingControlClass}>
+					<button
+						id="ui-scale-label-control"
+						class={actionButtonClass}
+						aria-live="polite"
+						type="button"
+						on:click={() => {
+							if (textScale === null || (isDefaultSetting('textScale') && !showTextScaleSlider)) {
+								textScale = textScale ?? defaultSettings.textScale ?? 1;
+								showTextScaleSlider = true;
+							} else {
+								showTextScaleSlider = false;
+								if (!externalSettings) {
+									setTextScale(defaultSettings.textScale ?? 1);
+								}
+								textScale = null;
+								saveSettings({ textScale });
 							}
-							textScale = null;
-							saveSettings({ textScale });
-						}
-					}}
-				>
-					{#if textScale === null || (isDefaultSetting('textScale') && !showTextScaleSlider)}
-						<span>{$i18n.t('Default')}</span>
-					{:else}
-						<span>{textScale}x</span>
-					{/if}
-				</button>
+						}}
+					>
+						{#if textScale === null || (isDefaultSetting('textScale') && !showTextScaleSlider)}
+							<span>{$i18n.t('Default')}</span>
+						{:else}
+							<span>{textScale}x</span>
+						{/if}
+					</button>
+				</div>
+			</div>
+
+			{#if textScale !== null && (showTextScaleSlider || !isDefaultSetting('textScale'))}
+				<div class=" flex items-center gap-2 px-1 pb-1">
+					<button
+						type="button"
+						class="rounded-lg p-1 transition outline-base-200 hover:bg-base-100 dark:outline-base-700 dark:hover:bg-base-800"
+						on:click={() => {
+							textScale = Math.max(1, parseFloat(((textScale ?? 1) - 0.1).toFixed(2)));
+							setTextScaleHandler(textScale);
+						}}
+						aria-labelledby="ui-scale-label"
+						aria-label={$i18n.t('settings.personal.interface.decreaseUiScale.label')}
+					>
+						<Minus className="h-3.5 w-3.5" />
+					</button>
+
+					<div class="flex-1 flex items-center">
+						<input
+							id="ui-scale-slider"
+							class="w-full"
+							type="range"
+							min="1"
+							max="1.5"
+							step={0.01}
+							bind:value={textScale}
+							on:change={() => {
+								setTextScaleHandler(textScale ?? 1);
+							}}
+							aria-labelledby="ui-scale-label"
+							aria-valuemin="1"
+							aria-valuemax="1.5"
+							aria-valuenow={textScale}
+							aria-valuetext={`${textScale}x`}
+						/>
+					</div>
+
+					<button
+						type="button"
+						class="rounded-lg p-1 transition outline-base-200 hover:bg-base-100 dark:outline-base-700 dark:hover:bg-base-800"
+						on:click={() => {
+							textScale = Math.min(1.5, parseFloat(((textScale ?? 1) + 0.1).toFixed(2)));
+							setTextScaleHandler(textScale);
+						}}
+						aria-labelledby="ui-scale-label"
+						aria-label={$i18n.t('settings.personal.interface.increaseUiScale.label')}
+					>
+						<Plus className="h-3.5 w-3.5" />
+					</button>
+				</div>
+			{/if}
+			<p class={settingDescriptionClass}>
+				{$i18n.t('Set a local zoom level for the app interface.')}
+			</p>
+		</div>
+
+		<div>
+			<div class={settingRowClass}>
+				<label id="font-family-label" class={settingLabelClass} for="font-family-label-control">
+					{$i18n.t('settings.personal.interface.fontFamily.label')}
+				</label>
+
+				<div class={settingControlClass}>
+					<button
+						id="font-family-label-control"
+						class={actionButtonClass}
+						aria-labelledby="font-family-label font-family-state"
+						type="button"
+						on:click={toggleFontFamilyInput}
+					>
+						<span id="font-family-state">
+							{!showFontFamilyInput && (fontFamily === null || isDefaultSetting('fontFamily'))
+								? $i18n.t('Default')
+								: $i18n.t('Custom')}
+						</span>
+					</button>
+				</div>
+			</div>
+
+			{#if showFontFamilyInput || (fontFamily !== null && !isDefaultSetting('fontFamily'))}
+				<div class="mt-1.5 flex items-center pb-1">
+					<input
+						id="font-family-input"
+						aria-labelledby="font-family-label"
+						class="h-7 w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 text-xs text-base-700 outline-hidden transition-colors placeholder:text-base-600 focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:placeholder:text-base-500 dark:focus:border-blue-500"
+						type="text"
+						placeholder="Aptos"
+						bind:value={fontFamilyInput}
+						on:input={(event) => previewFontFamily(event.currentTarget.value)}
+						on:change={(event) => setFontFamilyHandler(event.currentTarget.value)}
+					/>
+				</div>
+			{/if}
+			<p class={settingDescriptionClass}>
+				{$i18n.t('settings.personal.interface.fontFamily.description')}
+			</p>
+		</div>
+
+		<div>
+			<div class={settingRowClass}>
+				<div class={settingLabelClass}>{$i18n.t('Input Animation While Answering')}</div>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('The frame follows how fast the model is answering.')}
+			</p>
+
+			<!--
+				Shown rather than described: the preview runs the same component the
+				chat runs, on a simulated generation, so choosing is looking rather
+				than imagining.
+			-->
+			<div class="mt-2">
+				<GenerationGlowDesigner
+					{saveSettings}
+					bind:style={generationGlow}
+					bind:speed={generationGlowSpeed}
+					bind:intensity={generationGlowIntensity}
+					bind:spill={generationGlowSpill}
+					bind:hue={generationGlowHue}
+					bind:grain={generationGlowGrain}
+				/>
 			</div>
 		</div>
 
-		{#if textScale !== null && (showTextScaleSlider || !isDefaultSetting('textScale'))}
-			<div class=" flex items-center gap-2 px-1 pb-1">
-				<button
-					type="button"
-					class="rounded-lg p-1 transition outline-gray-200 hover:bg-gray-100 dark:outline-gray-700 dark:hover:bg-gray-800"
-					on:click={() => {
-						textScale = Math.max(1, parseFloat(((textScale ?? 1) - 0.1).toFixed(2)));
-						setTextScaleHandler(textScale);
-					}}
-					aria-labelledby="ui-scale-label"
-					aria-label={$i18n.t('settings.personal.interface.decreaseUiScale.label')}
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="accessibility-mode-label"
+					class={settingLabelClass}
+					for="accessibility-mode-label-control"
 				>
-					<Minus className="h-3.5 w-3.5" />
-				</button>
+					{$i18n.t('settings.personal.interface.accessibilityMode.label')}
+				</label>
 
-				<div class="flex-1 flex items-center">
-					<input
-						id="ui-scale-slider"
-						class="w-full"
-						type="range"
-						min="1"
-						max="1.5"
-						step={0.01}
-						bind:value={textScale}
+				<div class={settingControlClass}>
+					<Switch
+						ariaLabelledbyId="accessibility-mode-label"
+						tooltip={true}
+						bind:state={highContrastMode}
+						inherited={isDefaultSetting('highContrastMode')}
 						on:change={() => {
-							setTextScaleHandler(textScale ?? 1);
+							saveSettings({ highContrastMode });
 						}}
-						aria-labelledby="ui-scale-label"
-						aria-valuemin="1"
-						aria-valuemax="1.5"
-						aria-valuenow={textScale}
-						aria-valuetext={`${textScale}x`}
 					/>
 				</div>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('settings.personal.interface.accessibilityMode.description')}
+			</p>
+		</div>
 
-				<button
-					type="button"
-					class="rounded-lg p-1 transition outline-gray-200 hover:bg-gray-100 dark:outline-gray-700 dark:hover:bg-gray-800"
-					on:click={() => {
-						textScale = Math.min(1.5, parseFloat(((textScale ?? 1) + 0.1).toFixed(2)));
-						setTextScaleHandler(textScale);
-					}}
-					aria-labelledby="ui-scale-label"
-					aria-label={$i18n.t('settings.personal.interface.increaseUiScale.label')}
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="use-chat-title-as-tab-title-label"
+					class={settingLabelClass}
+					for="use-chat-title-as-tab-title-label-control"
 				>
-					<Plus className="h-3.5 w-3.5" />
-				</button>
+					{$i18n.t('settings.personal.interface.displayChatTitleInTab.label')}
+				</label>
+
+				<div class={settingControlClass}>
+					<Switch
+						ariaLabelledbyId="use-chat-title-as-tab-title-label"
+						tooltip={true}
+						bind:state={showChatTitleInTab}
+						inherited={isDefaultSetting('showChatTitleInTab')}
+						on:change={() => {
+							saveSettings({ showChatTitleInTab });
+						}}
+					/>
+				</div>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('settings.personal.interface.displayChatTitleInTab.description')}
+			</p>
+		</div>
+
+		{#if $visibleControls['settings.user_location']}
+			<div>
+				<div class={settingRowClass}>
+					<label
+						id="allow-user-location-label"
+						class={settingLabelClass}
+						for="allow-user-location-label-control"
+					>
+						{$i18n.t('settings.personal.interface.allowUserLocation.label')}
+					</label>
+
+					<div class={settingControlClass}>
+						<Switch
+							ariaLabelledbyId="allow-user-location-label"
+							tooltip={true}
+							bind:state={userLocation}
+							inherited={isDefaultSetting('userLocation')}
+							on:change={() => {
+								toggleUserLocation();
+							}}
+						/>
+					</div>
+				</div>
+				<p class={settingDescriptionClass}>
+					{$i18n.t('settings.personal.interface.allowUserLocation.description')}
+				</p>
 			</div>
 		{/if}
-		<p class={settingDescriptionClass}>
-			{$i18n.t('Set a local zoom level for the app interface.')}
-		</p>
-	</div>
 
-	<div>
-		<div class={settingRowClass}>
-			<label id="font-family-label" class={settingLabelClass} for="font-family-input">
-				{$i18n.t('settings.personal.interface.fontFamily.label')}
-			</label>
-
-			<div class={settingControlClass}>
-				<button
-					class={actionButtonClass}
-					aria-labelledby="font-family-label font-family-state"
-					type="button"
-					on:click={toggleFontFamilyInput}
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="haptic-feedback-label"
+					class={settingLabelClass}
+					for="haptic-feedback-label-control"
 				>
-					<span id="font-family-state">
-						{!showFontFamilyInput && (fontFamily === null || isDefaultSetting('fontFamily'))
-							? $i18n.t('Default')
-							: $i18n.t('Custom')}
+					{$i18n.t('settings.personal.interface.hapticFeedback.label')} ({$i18n.t(
+						'settings.personal.interface.android.label'
+					)})
+				</label>
+
+				<div class={settingControlClass}>
+					<Switch
+						ariaLabelledbyId="haptic-feedback-label"
+						tooltip={true}
+						bind:state={hapticFeedback}
+						inherited={isDefaultSetting('hapticFeedback')}
+						on:change={() => {
+							saveSettings({ hapticFeedback });
+						}}
+					/>
+				</div>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('Use device vibration feedback on supported Android devices.')}
+			</p>
+		</div>
+
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="copy-formatted-label"
+					class={settingLabelClass}
+					for="copy-formatted-label-control"
+				>
+					{$i18n.t('settings.personal.interface.copyFormattedText.label')}
+				</label>
+
+				<div class={settingControlClass}>
+					<Switch
+						ariaLabelledbyId="copy-formatted-label"
+						tooltip={true}
+						bind:state={copyFormatted}
+						inherited={isDefaultSetting('copyFormatted')}
+						on:change={() => {
+							saveSettings({ copyFormatted });
+						}}
+					/>
+				</div>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('settings.personal.interface.copyFormattedText.description')}
+			</p>
+		</div>
+
+		{#if isSettingsAdmin({ user: $user, config: $config })}
+			<div>
+				<div class={settingRowClass}>
+					<label
+						id="toast-notifications-label"
+						class={settingLabelClass}
+						for="toast-notifications-label-control"
+					>
+						{$i18n.t('settings.personal.interface.toastNotificationsForNewUpdates.label')}
+					</label>
+
+					<div class={settingControlClass}>
+						<Switch
+							ariaLabelledbyId="toast-notifications-label"
+							tooltip={true}
+							bind:state={showUpdateToast}
+							inherited={isDefaultSetting('showUpdateToast')}
+							on:change={() => {
+								saveSettings({ showUpdateToast });
+							}}
+						/>
+					</div>
+				</div>
+				<p class={settingDescriptionClass}>
+					{$i18n.t('settings.personal.interface.toastNotificationsForNewUpdates.description')}
+				</p>
+			</div>
+
+			<div>
+				<div class={settingRowClass}>
+					<label id="whats-new-label" class={settingLabelClass} for="whats-new-label-control">
+						{$i18n.t(`Show "What's New" Modal on Login`)}
+					</label>
+
+					<div class={settingControlClass}>
+						<Switch
+							ariaLabelledbyId="whats-new-label"
+							tooltip={true}
+							bind:state={showChangelog}
+							inherited={isDefaultSetting('showChangelog')}
+							on:change={() => {
+								saveSettings({ showChangelog });
+							}}
+						/>
+					</div>
+				</div>
+				<p class={settingDescriptionClass}>
+					{$i18n.t('Open the changelog modal after sign-in when enabled.')}
+				</p>
+			</div>
+		{/if}
+	</InterfaceSettingsSection>
+
+	<InterfaceSettingsSection
+		title={$i18n.t('settings.personal.interface.sections.chat.title')}
+		headingClass={sectionHeadingClass}
+		collapsible={externalSettings}
+		configured={configuredCount('chat', settingsValue)}
+	>
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="enable-message-queue-label"
+					class={settingLabelClass}
+					for="enable-message-queue-label-control"
+				>
+					{$i18n.t('settings.personal.interface.enableMessageQueue.label')}
+				</label>
+
+				<div class={settingControlClass}>
+					<Switch
+						ariaLabelledbyId="enable-message-queue-label"
+						tooltip={true}
+						bind:state={enableMessageQueue}
+						inherited={isDefaultSetting('enableMessageQueue')}
+						on:change={() => {
+							saveSettings({ enableMessageQueue });
+						}}
+					/>
+				</div>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('settings.personal.interface.enableMessageQueue.description')}
+			</p>
+		</div>
+
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="reading-width-label"
+					class={settingLabelClass}
+					for="reading-width-label-control"
+				>
+					{$i18n.t('Text Width')}
+				</label>
+
+				<button
+					id="reading-width-label-control"
+					aria-labelledby="reading-width-label reading-width-value"
+					class={actionButtonClass}
+					on:click={cycleReadingWidth}
+					type="button"
+				>
+					<!--
+						The measure, not just a name: a width is worth choosing by what it
+						does to a line, and the number is what the research is about.
+					-->
+					<span id="reading-width-value">
+						{$i18n.t('{{COUNT}} characters', {
+							COUNT: charactersPerLine(READING_WIDTHS[readingWidth])
+						})}
 					</span>
 				</button>
 			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t(
+					'How wide a line of an answer runs. Around 50 to 75 characters reads most comfortably.'
+				)}
+			</p>
 		</div>
 
-		{#if showFontFamilyInput || (fontFamily !== null && !isDefaultSetting('fontFamily'))}
-			<div class="mt-1.5 flex items-center pb-1">
-				<input
-					id="font-family-input"
-					class="h-7 w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 text-xs text-gray-700 outline-hidden transition-colors placeholder:text-gray-300 focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:placeholder:text-gray-700 dark:focus:border-blue-500"
-					type="text"
-					placeholder="Aptos"
-					bind:value={fontFamilyInput}
-					on:input={(event) => previewFontFamily(event.currentTarget.value)}
-					on:change={(event) => setFontFamilyHandler(event.currentTarget.value)}
-				/>
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="chat-direction-label"
+					class={settingLabelClass}
+					for="chat-direction-label-control"
+				>
+					{$i18n.t('settings.personal.interface.chatDirection.label')}
+				</label>
+
+				<button
+					id="chat-direction-label-control"
+					aria-labelledby="chat-direction-label chat-direction-mode"
+					class={actionButtonClass}
+					on:click={toggleChangeChatDirection}
+					type="button"
+				>
+					<span id="chat-direction-mode">
+						{chatDirection === 'LTR'
+							? $i18n.t('LTR')
+							: chatDirection === 'RTL'
+								? $i18n.t('RTL')
+								: $i18n.t('Auto')}
+					</span>
+				</button>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('settings.personal.interface.chatDirection.description')}
+			</p>
+		</div>
+
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="landing-page-mode-label"
+					class={settingLabelClass}
+					for="landing-page-mode-label-control"
+				>
+					{$i18n.t('settings.personal.interface.landingPageMode.label')}
+				</label>
+
+				<button
+					id="landing-page-mode-label-control"
+					aria-labelledby="landing-page-mode-label notification-sound-state"
+					class={actionButtonClass}
+					on:click={() => {
+						toggleLandingPageMode();
+					}}
+					type="button"
+				>
+					<span id="notification-sound-state"
+						>{landingPageMode === ''
+							? $i18n.t('Default')
+							: $i18n.t('settings.personal.interface.sections.chat.title')}</span
+					>
+				</button>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('settings.personal.interface.landingPageMode.description')}
+			</p>
+		</div>
+
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="chat-background-label"
+					class={settingLabelClass}
+					for="chat-background-label-control"
+				>
+					{$i18n.t('settings.personal.interface.chatBackgroundImage.label')}
+				</label>
+
+				<button
+					id="chat-background-label-control"
+					aria-labelledby="chat-background-label background-image-url-state"
+					class={actionButtonClass}
+					on:click={() => {
+						if (backgroundImageUrl !== null) {
+							backgroundImageUrl = null;
+							saveSettings({ backgroundImageUrl });
+						} else {
+							filesInputElement?.click();
+						}
+					}}
+					type="button"
+				>
+					<span id="background-image-url-state"
+						>{backgroundImageUrl !== null ? $i18n.t('Reset') : $i18n.t('Upload')}</span
+					>
+				</button>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('settings.personal.interface.chatBackgroundImage.description')}
+			</p>
+		</div>
+
+		{#if $visibleControls['settings.chat_bubble']}
+			<div>
+				<div class={settingRowClass}>
+					<label
+						id="chat-bubble-ui-label"
+						class={settingLabelClass}
+						for="chat-bubble-ui-label-control"
+					>
+						{$i18n.t('settings.personal.interface.chatBubbleUi.label')}
+					</label>
+
+					<div class={settingControlClass}>
+						<Switch
+							tooltip={true}
+							ariaLabelledbyId="chat-bubble-ui-label"
+							bind:state={chatBubble}
+							inherited={isDefaultSetting('chatBubble')}
+							on:change={() => {
+								saveSettings({ chatBubble });
+							}}
+						/>
+					</div>
+				</div>
+				<p class={settingDescriptionClass}>
+					{$i18n.t('settings.personal.interface.chatBubbleUi.description')}
+				</p>
 			</div>
 		{/if}
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.fontFamily.description')}
-		</p>
-	</div>
 
-	<div>
-		<div class={settingRowClass}>
-			<div class={settingLabelClass}>{$i18n.t('Input Animation While Answering')}</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('The frame follows how fast the model is answering.')}
-		</p>
-
-		<!--
-			Shown rather than described: the preview runs the same component the
-			chat runs, on a simulated generation, so choosing is looking rather
-			than imagining.
-		-->
-		<div class="mt-2">
-			<GenerationGlowDesigner
-				{saveSettings}
-				bind:style={generationGlow}
-				bind:speed={generationGlowSpeed}
-				bind:intensity={generationGlowIntensity}
-				bind:spill={generationGlowSpill}
-				bind:hue={generationGlowHue}
-				bind:grain={generationGlowGrain}
-			/>
-		</div>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="accessibility-mode-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.accessibilityMode.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="accessibility-mode-label"
-					tooltip={true}
-					bind:state={highContrastMode}
-					inherited={isDefaultSetting('highContrastMode')}
-					on:change={() => {
-						saveSettings({ highContrastMode });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.accessibilityMode.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="use-chat-title-as-tab-title-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.displayChatTitleInTab.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="use-chat-title-as-tab-title-label"
-					tooltip={true}
-					bind:state={showChatTitleInTab}
-					inherited={isDefaultSetting('showChatTitleInTab')}
-					on:change={() => {
-						saveSettings({ showChatTitleInTab });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.displayChatTitleInTab.description')}
-		</p>
-	</div>
-
-	<div>
-		<div id="allow-user-location-label" class={settingRowClass}>
-			<div class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.allowUserLocation.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="allow-user-location-label"
-					tooltip={true}
-					bind:state={userLocation}
-					inherited={isDefaultSetting('userLocation')}
-					on:change={() => {
-						toggleUserLocation();
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.allowUserLocation.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="haptic-feedback-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.hapticFeedback.label')} ({$i18n.t(
-					'settings.personal.interface.android.label'
-				)})
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="haptic-feedback-label"
-					tooltip={true}
-					bind:state={hapticFeedback}
-					inherited={isDefaultSetting('hapticFeedback')}
-					on:change={() => {
-						saveSettings({ hapticFeedback });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('Use device vibration feedback on supported Android devices.')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="copy-formatted-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.copyFormattedText.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="copy-formatted-label"
-					tooltip={true}
-					bind:state={copyFormatted}
-					inherited={isDefaultSetting('copyFormatted')}
-					on:change={() => {
-						saveSettings({ copyFormatted });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.copyFormattedText.description')}
-		</p>
-	</div>
-
-	{#if isSettingsAdmin({ user: $user, config: $config })}
-		<div>
-			<div class={settingRowClass}>
-				<div id="toast-notifications-label" class={settingLabelClass}>
-					{$i18n.t('settings.personal.interface.toastNotificationsForNewUpdates.label')}
-				</div>
-
-				<div class={settingControlClass}>
-					<Switch
-						ariaLabelledbyId="toast-notifications-label"
-						tooltip={true}
-						bind:state={showUpdateToast}
-						inherited={isDefaultSetting('showUpdateToast')}
-						on:change={() => {
-							saveSettings({ showUpdateToast });
-						}}
-					/>
-				</div>
-			</div>
-			<p class={settingDescriptionClass}>
-				{$i18n.t('settings.personal.interface.toastNotificationsForNewUpdates.description')}
-			</p>
-		</div>
-
-		<div>
-			<div class={settingRowClass}>
-				<div id="whats-new-label" class={settingLabelClass}>
-					{$i18n.t(`Show "What's New" Modal on Login`)}
-				</div>
-
-				<div class={settingControlClass}>
-					<Switch
-						ariaLabelledbyId="whats-new-label"
-						tooltip={true}
-						bind:state={showChangelog}
-						inherited={isDefaultSetting('showChangelog')}
-						on:change={() => {
-							saveSettings({ showChangelog });
-						}}
-					/>
-				</div>
-			</div>
-			<p class={settingDescriptionClass}>
-				{$i18n.t('Open the changelog modal after sign-in when enabled.')}
-			</p>
-		</div>
-	{/if}
-
-	<div class={sectionHeadingClass}>
-		{$i18n.t('settings.personal.interface.sections.chat.title')}
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="enable-message-queue-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.enableMessageQueue.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="enable-message-queue-label"
-					tooltip={true}
-					bind:state={enableMessageQueue}
-					inherited={isDefaultSetting('enableMessageQueue')}
-					on:change={() => {
-						saveSettings({ enableMessageQueue });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.enableMessageQueue.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="reading-width-label" class={settingLabelClass}>
-				{$i18n.t('Text Width')}
-			</div>
-
-			<button
-				aria-labelledby="reading-width-label reading-width-value"
-				class={actionButtonClass}
-				on:click={cycleReadingWidth}
-				type="button"
-			>
-				<!--
-					The measure, not just a name: a width is worth choosing by what it
-					does to a line, and the number is what the research is about.
-				-->
-				<span id="reading-width-value">
-					{$i18n.t('{{COUNT}} characters', {
-						COUNT: charactersPerLine(READING_WIDTHS[readingWidth])
-					})}
-				</span>
-			</button>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t(
-				'How wide a line of an answer runs. Around 50 to 75 characters reads most comfortably.'
-			)}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="chat-direction-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.chatDirection.label')}
-			</div>
-
-			<button
-				aria-labelledby="chat-direction-label chat-direction-mode"
-				class={actionButtonClass}
-				on:click={toggleChangeChatDirection}
-				type="button"
-			>
-				<span id="chat-direction-mode">
-					{chatDirection === 'LTR'
-						? $i18n.t('LTR')
-						: chatDirection === 'RTL'
-							? $i18n.t('RTL')
-							: $i18n.t('Auto')}
-				</span>
-			</button>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.chatDirection.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="landing-page-mode-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.landingPageMode.label')}
-			</div>
-
-			<button
-				aria-labelledby="landing-page-mode-label notification-sound-state"
-				class={actionButtonClass}
-				on:click={() => {
-					toggleLandingPageMode();
-				}}
-				type="button"
-			>
-				<span id="notification-sound-state"
-					>{landingPageMode === ''
-						? $i18n.t('Default')
-						: $i18n.t('settings.personal.interface.sections.chat.title')}</span
-				>
-			</button>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.landingPageMode.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="chat-background-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.chatBackgroundImage.label')}
-			</div>
-
-			<button
-				aria-labelledby="chat-background-label background-image-url-state"
-				class={actionButtonClass}
-				on:click={() => {
-					if (backgroundImageUrl !== null) {
-						backgroundImageUrl = null;
-						saveSettings({ backgroundImageUrl });
-					} else {
-						filesInputElement?.click();
-					}
-				}}
-				type="button"
-			>
-				<span id="background-image-url-state"
-					>{backgroundImageUrl !== null ? $i18n.t('Reset') : $i18n.t('Upload')}</span
-				>
-			</button>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.chatBackgroundImage.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="chat-bubble-ui-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.chatBubbleUi.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					tooltip={true}
-					ariaLabelledbyId="chat-bubble-ui-label"
-					bind:state={chatBubble}
-					inherited={isDefaultSetting('chatBubble')}
-					on:change={() => {
-						saveSettings({ chatBubble });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.chatBubbleUi.description')}
-		</p>
-	</div>
-
-	{#if !chatBubble}
-		<div>
-			<div class={settingRowClass}>
-				<div id="chat-bubble-username-label" class={settingLabelClass}>
-					{$i18n.t('settings.personal.interface.displayTheUsernameInsteadOfYouInTheChat.label')}
-				</div>
-
-				<div class={settingControlClass}>
-					<Switch
-						ariaLabelledbyId="chat-bubble-username-label"
-						tooltip={true}
-						bind:state={showUsername}
-						inherited={isDefaultSetting('showUsername')}
-						on:change={() => {
-							saveSettings({ showUsername });
-						}}
-					/>
-				</div>
-			</div>
-			<p class={settingDescriptionClass}>
-				{$i18n.t('settings.personal.interface.displayTheUsernameInsteadOfYouInTheChat.description')}
-			</p>
-		</div>
-	{/if}
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="widescreen-mode-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.widescreenMode.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="widescreen-mode-label"
-					tooltip={true}
-					bind:state={widescreenMode}
-					inherited={isDefaultSetting('widescreenMode')}
-					on:change={() => {
-						saveSettings({ widescreenMode });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.widescreenMode.description')}
-		</p>
-	</div>
-
-	{#if canUseTemporaryChats({ user: $user, config: $config })}
-		<div>
-			<div class={settingRowClass}>
-				<div id="temp-chat-default-label" class={settingLabelClass}>
-					{$i18n.t('settings.personal.interface.temporaryChatByDefault.label')}
-				</div>
-
-				<div class={settingControlClass}>
-					<Switch
-						ariaLabelledbyId="temp-chat-default-label"
-						tooltip={true}
-						bind:state={temporaryChatByDefault}
-						inherited={isDefaultSetting('temporaryChatByDefault')}
-						on:change={() => {
-							saveSettings({ temporaryChatByDefault });
-						}}
-					/>
-				</div>
-			</div>
-			<p class={settingDescriptionClass}>
-				{$i18n.t('settings.personal.interface.temporaryChatByDefault.description')}
-			</p>
-		</div>
-	{/if}
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="fade-streaming-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.fadeEffectForStreamingText.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="fade-streaming-label"
-					tooltip={true}
-					bind:state={chatFadeStreamingText}
-					inherited={isDefaultSetting('chatFadeStreamingText')}
-					on:change={() => {
-						saveSettings({ chatFadeStreamingText });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.fadeEffectForStreamingText.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="generation-stats-label" class={settingLabelClass}>
-				{$i18n.t('Live Generation Stats')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="generation-stats-label"
-					tooltip={true}
-					bind:state={showGenerationStats}
-					inherited={isDefaultSetting('showGenerationStats')}
-					on:change={() => {
-						saveSettings({ showGenerationStats });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('Show token count, speed and elapsed time under each response.')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="render-markdown-user-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.renderMarkdownInUserMessages.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="render-markdown-user-label"
-					tooltip={true}
-					bind:state={renderMarkdownInUserMessages}
-					inherited={isDefaultSetting('renderMarkdownInUserMessages')}
-					on:change={() => {
-						saveSettings({ renderMarkdownInUserMessages });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.renderMarkdownInUserMessages.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="render-markdown-assistant-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.renderMarkdownInAssistantMessages.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="render-markdown-assistant-label"
-					tooltip={true}
-					bind:state={renderMarkdownInAssistantMessages}
-					inherited={isDefaultSetting('renderMarkdownInAssistantMessages')}
-					on:change={() => {
-						saveSettings({ renderMarkdownInAssistantMessages });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.renderMarkdownInAssistantMessages.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="render-markdown-in-previews-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.renderMarkdownInPreviews.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="render-markdown-in-previews-label"
-					tooltip={true}
-					bind:state={renderMarkdownInPreviews}
-					inherited={isDefaultSetting('renderMarkdownInPreviews')}
-					on:change={() => {
-						saveSettings({ renderMarkdownInPreviews });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.renderMarkdownInPreviews.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="auto-generation-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.titleAutoGeneration.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="auto-generation-label"
-					tooltip={true}
-					bind:state={titleAutoGenerate}
-					inherited={isDefaultSetting('titleAutoGenerate')}
-					on:change={() => {
-						toggleTitleAutoGenerate();
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.titleAutoGeneration.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div class={settingLabelClass} id="follow-up-auto-generation-label">
-				{$i18n.t('settings.personal.interface.followUpAutoGeneration.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="follow-up-auto-generation-label"
-					tooltip={true}
-					bind:state={autoFollowUps}
-					inherited={isDefaultSetting('autoFollowUps')}
-					on:change={() => {
-						saveSettings({ autoFollowUps });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.followUpAutoGeneration.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div class={settingLabelClass} id="tool-suggestions-label">
-				{$i18n.t('Integration Suggestions')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="tool-suggestions-label"
-					tooltip={true}
-					bind:state={toolSuggestions}
-					inherited={isDefaultSetting('toolSuggestions')}
-					on:change={() => {
-						saveSettings({ toolSuggestions });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t(
-				'Check a message before it is sent and offer the tools it looks like it needs. Adds a short pause before sending.'
-			)}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="chat-tags-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.chatTagsAutoGeneration.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="chat-tags-label"
-					tooltip={true}
-					bind:state={autoTags}
-					inherited={isDefaultSetting('autoTags')}
-					on:change={() => {
-						saveSettings({ autoTags });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.chatTagsAutoGeneration.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="auto-copy-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.autoCopyResponseToClipboard.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="auto-copy-label"
-					tooltip={true}
-					bind:state={responseAutoCopy}
-					inherited={isDefaultSetting('responseAutoCopy')}
-					on:change={() => {
-						toggleResponseAutoCopy();
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.autoCopyResponseToClipboard.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="response-auto-scroll-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.responseAutoScroll.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="response-auto-scroll-label"
-					tooltip={true}
-					bind:state={scrollOnResponseGeneration}
-					inherited={isDefaultSetting('scrollOnResponseGeneration')}
-					on:change={() => {
-						saveSettings({ scrollOnResponseGeneration });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.responseAutoScroll.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="scroll-on-branch-change-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.scrollOnBranchChange.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="scroll-on-branch-change-label"
-					tooltip={true}
-					bind:state={scrollOnBranchChange}
-					inherited={isDefaultSetting('scrollOnBranchChange')}
-					on:change={() => {
-						saveSettings({ scrollOnBranchChange });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.scrollOnBranchChange.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="insert-suggestion-prompt-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.insertSuggestionPromptToInput.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="insert-suggestion-prompt-label"
-					tooltip={true}
-					bind:state={insertSuggestionPrompt}
-					inherited={isDefaultSetting('insertSuggestionPrompt')}
-					on:change={() => {
-						saveSettings({ insertSuggestionPrompt });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.insertSuggestionPromptToInput.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="keep-follow-up-prompts-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.keepFollowUpPromptsInChat.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="keep-follow-up-prompts-label"
-					tooltip={true}
-					bind:state={keepFollowUpPrompts}
-					inherited={isDefaultSetting('keepFollowUpPrompts')}
-					on:change={() => {
-						saveSettings({ keepFollowUpPrompts });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.keepFollowUpPromptsInChat.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="insert-follow-up-prompt-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.insertFollowUpPromptToInput.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="insert-follow-up-prompt-label"
-					tooltip={true}
-					bind:state={insertFollowUpPrompt}
-					inherited={isDefaultSetting('insertFollowUpPrompt')}
-					on:change={() => {
-						saveSettings({ insertFollowUpPrompt });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.insertFollowUpPromptToInput.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="regenerate-menu-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.regenerateMenu.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="regenerate-menu-label"
-					tooltip={true}
-					bind:state={regenerateMenu}
-					inherited={isDefaultSetting('regenerateMenu')}
-					on:change={() => {
-						saveSettings({ regenerateMenu });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.regenerateMenu.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="always-collapse-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.alwaysCollapseCodeBlocks.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="always-collapse-label"
-					tooltip={true}
-					bind:state={collapseCodeBlocks}
-					inherited={isDefaultSetting('collapseCodeBlocks')}
-					on:change={() => {
-						saveSettings({ collapseCodeBlocks });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.alwaysCollapseCodeBlocks.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="always-expand-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.alwaysExpandDetails.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="always-expand-label"
-					tooltip={true}
-					bind:state={expandDetails}
-					inherited={isDefaultSetting('expandDetails')}
-					on:change={() => {
-						saveSettings({ expandDetails });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.alwaysExpandDetails.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="show-steps-inline-label" class={settingLabelClass}>
-				{$i18n.t('Show Steps One Below Another')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="show-steps-inline-label"
-					tooltip={true}
-					bind:state={showStepsInline}
-					inherited={isDefaultSetting('showStepsInline')}
-					on:change={() => {
-						saveSettings({ showStepsInline });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t(
-				'List every tool call and thought of an answer on its own line, instead of folding the whole run into one summary.'
-			)}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="group-tool-calls-label" class={settingLabelClass}>
-				{$i18n.t('Group Consecutive Tool Calls')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="group-tool-calls-label"
-					tooltip={true}
-					bind:state={groupToolCalls}
-					inherited={isDefaultSetting('groupToolCalls')}
-					on:change={() => {
-						saveSettings({ groupToolCalls });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t(
-				'Fold tool calls that directly follow one another into one expandable row, until a thought or text comes between them. Can be combined with the setting above.'
-			)}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="chat-hover-preview-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.chatHoverPreviews.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="chat-hover-preview-label"
-					tooltip={true}
-					bind:state={chatHoverPreview}
-					inherited={isDefaultSetting('chatHoverPreview')}
-					on:change={() => {
-						saveSettings({ chatHoverPreview });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.chatHoverPreviews.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="keep-followup-prompts-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.displayMultiModelResponsesInTabs.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="keep-followup-prompts-label"
-					tooltip={true}
-					bind:state={displayMultiModelResponsesInTabs}
-					inherited={isDefaultSetting('displayMultiModelResponsesInTabs')}
-					on:change={() => {
-						saveSettings({ displayMultiModelResponsesInTabs });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.displayMultiModelResponsesInTabs.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="terminal-file-display-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.terminalFileDisplay.label')}
-			</div>
-
-			<button
-				aria-labelledby="terminal-file-display-label terminal-file-display-state"
-				class={actionButtonClass}
-				on:click={() => {
-					terminalFileDisplay = terminalFileDisplay === 'inline' ? 'sidebar' : 'inline';
-					saveSettings({ terminalFileDisplay });
-				}}
-				type="button"
-			>
-				<span id="terminal-file-display-state">
-					{terminalFileDisplay === 'inline' ? $i18n.t('Inline') : $i18n.t('Sidebar')}
-				</span>
-			</button>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.terminalFileDisplay.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="show-files-on-terminal-select-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.showFilesOnTerminalSelect.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="show-files-on-terminal-select-label"
-					tooltip={true}
-					bind:state={showFilesOnTerminalSelect}
-					inherited={isDefaultSetting('showFilesOnTerminalSelect')}
-					on:change={() => {
-						saveSettings({ showFilesOnTerminalSelect });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.showFilesOnTerminalSelect.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="terminal-preview-allow-same-origin-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.terminalPreviewAllowSameOrigin.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="terminal-preview-allow-same-origin-label"
-					tooltip={true}
-					bind:state={terminalPreviewAllowSameOrigin}
-					inherited={isDefaultSetting('terminalPreviewAllowSameOrigin')}
-					on:change={() => {
-						saveSettings({ terminalPreviewAllowSameOrigin });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.terminalPreviewAllowSameOrigin.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="stylized-pdf-export-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.stylizedPdfExport.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="stylized-pdf-export-label"
-					tooltip={true}
-					bind:state={stylizedPdfExport}
-					inherited={isDefaultSetting('stylizedPdfExport')}
-					on:change={() => {
-						saveSettings({ stylizedPdfExport });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.stylizedPdfExport.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="floating-action-buttons-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.floatingQuickActions.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				{#if showFloatingActionButtons}
-					<button
-						class={actionButtonClass}
-						type="button"
-						aria-label={$i18n.t(
-							'settings.personal.interface.openModalToManageFloatingQuickActions.label'
-						)}
-						on:click={() => {
-							showManageFloatingActionButtonsModal = true;
-						}}
+		{#if !chatBubble}
+			<div>
+				<div class={settingRowClass}>
+					<label
+						id="chat-bubble-username-label"
+						class={settingLabelClass}
+						for="chat-bubble-username-label-control"
 					>
-						{$i18n.t('Manage')}
-					</button>
-				{/if}
+						{$i18n.t('settings.personal.interface.displayTheUsernameInsteadOfYouInTheChat.label')}
+					</label>
 
-				<Switch
-					ariaLabelledbyId="floating-action-buttons-label"
-					tooltip={true}
-					bind:state={showFloatingActionButtons}
-					inherited={isDefaultSetting('showFloatingActionButtons')}
-					on:change={() => {
-						saveSettings({ showFloatingActionButtons });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('Show the floating quick-action toolbar in chat.')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="web-search-in-chat-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.webSearchInChat.label')}
-			</div>
-
-			<button
-				aria-labelledby="web-search-in-chat-label web-search-state"
-				class={actionButtonClass}
-				on:click={() => {
-					toggleWebSearch();
-				}}
-				type="button"
-			>
-				<span id="web-search-state"
-					>{webSearch === 'always' ? $i18n.t('Always') : $i18n.t('Default')}</span
-				>
-			</button>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.webSearchInChat.description')}
-		</p>
-	</div>
-
-	<div class={sectionHeadingClass}>
-		{$i18n.t('settings.personal.interface.sections.input.title')}
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="enter-key-behavior-label ctrl-enter-to-send-state" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.enterKeyBehavior.label')}
-			</div>
-
-			<button
-				aria-labelledby="enter-key-behavior-label"
-				class={actionButtonClass}
-				on:click={() => {
-					togglectrlEnterToSend();
-				}}
-				type="button"
-			>
-				<span id="ctrl-enter-to-send-state"
-					>{ctrlEnterToSend === true
-						? $i18n.t('Ctrl+Enter to Send')
-						: $i18n.t('Enter to Send')}</span
-				>
-			</button>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.enterKeyBehavior.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="rich-input-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.richTextInputForChat.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					tooltip={true}
-					ariaLabelledbyId="rich-input-label"
-					bind:state={richTextInput}
-					inherited={isDefaultSetting('richTextInput')}
-					on:change={() => {
-						saveSettings({ richTextInput });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.richTextInputForChat.description')}
-		</p>
-	</div>
-
-	{#if $config?.features?.enable_autocomplete_generation}
-		<div>
-			<div class={settingRowClass}>
-				<div id="prompt-autocompletion-label" class={settingLabelClass}>
-					{$i18n.t('settings.personal.interface.promptAutocompletion.label')}
+					<div class={settingControlClass}>
+						<Switch
+							ariaLabelledbyId="chat-bubble-username-label"
+							tooltip={true}
+							bind:state={showUsername}
+							inherited={isDefaultSetting('showUsername')}
+							on:change={() => {
+								saveSettings({ showUsername });
+							}}
+						/>
+					</div>
 				</div>
-
-				<div class={settingControlClass}>
-					<Switch
-						ariaLabelledbyId="prompt-autocompletion-label"
-						tooltip={true}
-						bind:state={promptAutocomplete}
-						inherited={isDefaultSetting('promptAutocomplete')}
-						on:change={() => {
-							saveSettings({ promptAutocomplete });
-						}}
-					/>
-				</div>
+				<p class={settingDescriptionClass}>
+					{$i18n.t(
+						'settings.personal.interface.displayTheUsernameInsteadOfYouInTheChat.description'
+					)}
+				</p>
 			</div>
-			<p class={settingDescriptionClass}>
-				{$i18n.t('settings.personal.interface.promptAutocompletion.description')}
-			</p>
-		</div>
-	{/if}
+		{/if}
 
-	{#if richTextInput}
-		<div>
-			<div class={settingRowClass}>
-				<div id="show-formatting-toolbar-label" class={settingLabelClass}>
-					{$i18n.t('settings.personal.interface.showFormattingToolbar.label')}
-				</div>
-
-				<div class={settingControlClass}>
-					<Switch
-						ariaLabelledbyId="show-formatting-toolbar-label"
-						tooltip={true}
-						bind:state={showFormattingToolbar}
-						inherited={isDefaultSetting('showFormattingToolbar')}
-						on:change={() => {
-							saveSettings({ showFormattingToolbar });
-						}}
-					/>
-				</div>
-			</div>
-			<p class={settingDescriptionClass}>
-				{$i18n.t('settings.personal.interface.showFormattingToolbar.description')}
-			</p>
-		</div>
-
-		<div>
-			<div class={settingRowClass}>
-				<div id="insert-prompt-as-rich-text-label" class={settingLabelClass}>
-					{$i18n.t('settings.personal.interface.insertPromptAsRichText.label')}
-				</div>
-
-				<div class={settingControlClass}>
-					<Switch
-						ariaLabelledbyId="insert-prompt-as-rich-text-label"
-						tooltip={true}
-						bind:state={insertPromptAsRichText}
-						inherited={isDefaultSetting('insertPromptAsRichText')}
-						on:change={() => {
-							saveSettings({ insertPromptAsRichText });
-						}}
-					/>
-				</div>
-			</div>
-			<p class={settingDescriptionClass}>
-				{$i18n.t('settings.personal.interface.insertPromptAsRichText.description')}
-			</p>
-		</div>
-	{/if}
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="paste-large-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.pasteLargeTextAsFile.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					tooltip={true}
-					ariaLabelledbyId="paste-large-label"
-					bind:state={largeTextAsFile}
-					inherited={isDefaultSetting('largeTextAsFile')}
-					on:change={() => {
-						saveSettings({ largeTextAsFile });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.pasteLargeTextAsFile.description')}
-		</p>
-	</div>
-
-	<div class={sectionHeadingClass}>
-		{$i18n.t('settings.personal.interface.sections.artifacts.title')}
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="detect-artifacts-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.detectArtifactsAutomatically.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="detect-artifacts-label"
-					tooltip={true}
-					bind:state={detectArtifacts}
-					inherited={isDefaultSetting('detectArtifacts')}
-					on:change={() => {
-						saveSettings({ detectArtifacts });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.detectArtifactsAutomatically.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="iframe-sandbox-allow-scripts-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.iframeSandboxAllowScripts.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="iframe-sandbox-allow-scripts-label"
-					tooltip={true}
-					bind:state={iframeSandboxAllowScripts}
-					inherited={isDefaultSetting('iframeSandboxAllowScripts')}
-					on:change={() => {
-						saveSettings({ iframeSandboxAllowScripts });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.iframeSandboxAllowScripts.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="iframe-sandbox-allow-same-origin-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.iframeSandboxAllowSameOrigin.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="iframe-sandbox-allow-same-origin-label"
-					tooltip={true}
-					bind:state={iframeSandboxAllowSameOrigin}
-					inherited={isDefaultSetting('iframeSandboxAllowSameOrigin')}
-					on:change={() => {
-						saveSettings({ iframeSandboxAllowSameOrigin });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.iframeSandboxAllowSameOrigin.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="iframe-sandbox-allow-forms-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.iframeSandboxAllowForms.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="iframe-sandbox-allow-forms-label"
-					tooltip={true}
-					bind:state={iframeSandboxAllowForms}
-					inherited={isDefaultSetting('iframeSandboxAllowForms')}
-					on:change={() => {
-						saveSettings({ iframeSandboxAllowForms });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.iframeSandboxAllowForms.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="iframe-sandbox-allow-downloads-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.iframeSandboxAllowDownloads.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="iframe-sandbox-allow-downloads-label"
-					tooltip={true}
-					bind:state={iframeSandboxAllowDownloads}
-					inherited={isDefaultSetting('iframeSandboxAllowDownloads')}
-					on:change={() => {
-						saveSettings({ iframeSandboxAllowDownloads });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.iframeSandboxAllowDownloads.description')}
-		</p>
-	</div>
-
-	<div class={sectionHeadingClass}>
-		{$i18n.t('settings.personal.interface.sections.voice.title')}
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div class={settingLabelClass} id="allow-voice-interruption-in-call-label">
-				{$i18n.t('settings.personal.interface.allowVoiceInterruptionInCall.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="allow-voice-interruption-in-call-label"
-					tooltip={true}
-					bind:state={voiceInterruption}
-					inherited={isDefaultSetting('voiceInterruption')}
-					on:change={() => {
-						saveSettings({ voiceInterruption });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.allowVoiceInterruptionInCall.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="display-emoji-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.displayEmojiInCall.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				<Switch
-					ariaLabelledbyId="display-emoji-label"
-					tooltip={true}
-					bind:state={showEmojiInCall}
-					inherited={isDefaultSetting('showEmojiInCall')}
-					on:change={() => {
-						saveSettings({ showEmojiInCall });
-					}}
-				/>
-			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.displayEmojiInCall.description')}
-		</p>
-	</div>
-
-	<div class={sectionHeadingClass}>
-		{$i18n.t('settings.personal.interface.sections.file.title')}
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="default-upload-mode-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.defaultUploadMode.label')}
-			</div>
-
-			<button
-				aria-labelledby="default-upload-mode-label default-upload-mode-state"
-				class={actionButtonClass}
-				on:click={() => {
-					defaultUploadContext = defaultUploadContext === 'full' ? 'focused' : 'full';
-					saveSettings({ defaultUploadContext });
-				}}
-				type="button"
-			>
-				<span id="default-upload-mode-state">
-					{defaultUploadContext === 'full'
-						? $i18n.t('Using Entire Document')
-						: $i18n.t('Using Focused Retrieval')}
-				</span>
-			</button>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('settings.personal.interface.defaultUploadMode.description')}
-		</p>
-	</div>
-
-	<div>
-		<div class={settingRowClass}>
-			<div id="image-compression-label" class={settingLabelClass}>
-				{$i18n.t('settings.personal.interface.imageCompression.label')}
-			</div>
-
-			<div class={settingControlClass}>
-				{#if imageCompression}
-					<button
-						class={actionButtonClass}
-						type="button"
-						aria-label={$i18n.t(
-							'settings.personal.interface.openModalToManageImageCompression.label'
-						)}
-						on:click={() => {
-							showManageImageCompressionModal = true;
-						}}
+		{#if $visibleControls['settings.widescreen']}
+			<div>
+				<div class={settingRowClass}>
+					<label
+						id="widescreen-mode-label"
+						class={settingLabelClass}
+						for="widescreen-mode-label-control"
 					>
-						{$i18n.t('Manage')}
-					</button>
-				{/if}
+						{$i18n.t('settings.personal.interface.widescreenMode.label')}
+					</label>
 
-				<Switch
-					ariaLabelledbyId="image-compression-label"
-					tooltip={true}
-					bind:state={imageCompression}
-					inherited={isDefaultSetting('imageCompression')}
-					on:change={() => {
-						saveSettings({ imageCompression });
-					}}
-				/>
+					<div class={settingControlClass}>
+						<Switch
+							ariaLabelledbyId="widescreen-mode-label"
+							tooltip={true}
+							bind:state={widescreenMode}
+							inherited={isDefaultSetting('widescreenMode')}
+							on:change={() => {
+								saveSettings({ widescreenMode });
+							}}
+						/>
+					</div>
+				</div>
+				<p class={settingDescriptionClass}>
+					{$i18n.t('settings.personal.interface.widescreenMode.description')}
+				</p>
 			</div>
-		</div>
-		<p class={settingDescriptionClass}>
-			{$i18n.t('Compress uploaded images before sending or storage.')}
-		</p>
-	</div>
+		{/if}
 
-	{#if imageCompression}
+		{#if canUseTemporaryChats({ user: $user, config: $config })}
+			<div>
+				<div class={settingRowClass}>
+					<label
+						id="temp-chat-default-label"
+						class={settingLabelClass}
+						for="temp-chat-default-label-control"
+					>
+						{$i18n.t('settings.personal.interface.temporaryChatByDefault.label')}
+					</label>
+
+					<div class={settingControlClass}>
+						<Switch
+							ariaLabelledbyId="temp-chat-default-label"
+							tooltip={true}
+							bind:state={temporaryChatByDefault}
+							inherited={isDefaultSetting('temporaryChatByDefault')}
+							on:change={() => {
+								saveSettings({ temporaryChatByDefault });
+							}}
+						/>
+					</div>
+				</div>
+				<p class={settingDescriptionClass}>
+					{$i18n.t('settings.personal.interface.temporaryChatByDefault.description')}
+				</p>
+			</div>
+		{/if}
+
 		<div>
 			<div class={settingRowClass}>
-				<div id="image-compression-in-channels-label" class={settingLabelClass}>
-					{$i18n.t('settings.personal.interface.compressImagesInChannels.label')}
-				</div>
+				<label
+					id="fade-streaming-label"
+					class={settingLabelClass}
+					for="fade-streaming-label-control"
+				>
+					{$i18n.t('settings.personal.interface.fadeEffectForStreamingText.label')}
+				</label>
 
 				<div class={settingControlClass}>
 					<Switch
-						ariaLabelledbyId="image-compression-in-channels-label"
+						ariaLabelledbyId="fade-streaming-label"
 						tooltip={true}
-						bind:state={imageCompressionInChannels}
-						inherited={isDefaultSetting('imageCompressionInChannels')}
+						bind:state={chatFadeStreamingText}
+						inherited={isDefaultSetting('chatFadeStreamingText')}
 						on:change={() => {
-							saveSettings({ imageCompressionInChannels });
+							saveSettings({ chatFadeStreamingText });
 						}}
 					/>
 				</div>
 			</div>
 			<p class={settingDescriptionClass}>
-				{$i18n.t('settings.personal.interface.compressImagesInChannels.description')}
+				{$i18n.t('settings.personal.interface.fadeEffectForStreamingText.description')}
 			</p>
 		</div>
+
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="generation-stats-label"
+					class={settingLabelClass}
+					for="generation-stats-label-control"
+				>
+					{$i18n.t('Live Generation Stats')}
+				</label>
+
+				<div class={settingControlClass}>
+					<Switch
+						ariaLabelledbyId="generation-stats-label"
+						tooltip={true}
+						bind:state={showGenerationStats}
+						inherited={isDefaultSetting('showGenerationStats')}
+						on:change={() => {
+							saveSettings({ showGenerationStats });
+						}}
+					/>
+				</div>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('Show token count, speed and elapsed time under each response.')}
+			</p>
+		</div>
+
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="render-markdown-user-label"
+					class={settingLabelClass}
+					for="render-markdown-user-label-control"
+				>
+					{$i18n.t('settings.personal.interface.renderMarkdownInUserMessages.label')}
+				</label>
+
+				<div class={settingControlClass}>
+					<Switch
+						ariaLabelledbyId="render-markdown-user-label"
+						tooltip={true}
+						bind:state={renderMarkdownInUserMessages}
+						inherited={isDefaultSetting('renderMarkdownInUserMessages')}
+						on:change={() => {
+							saveSettings({ renderMarkdownInUserMessages });
+						}}
+					/>
+				</div>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('settings.personal.interface.renderMarkdownInUserMessages.description')}
+			</p>
+		</div>
+
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="render-markdown-assistant-label"
+					class={settingLabelClass}
+					for="render-markdown-assistant-label-control"
+				>
+					{$i18n.t('settings.personal.interface.renderMarkdownInAssistantMessages.label')}
+				</label>
+
+				<div class={settingControlClass}>
+					<Switch
+						ariaLabelledbyId="render-markdown-assistant-label"
+						tooltip={true}
+						bind:state={renderMarkdownInAssistantMessages}
+						inherited={isDefaultSetting('renderMarkdownInAssistantMessages')}
+						on:change={() => {
+							saveSettings({ renderMarkdownInAssistantMessages });
+						}}
+					/>
+				</div>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('settings.personal.interface.renderMarkdownInAssistantMessages.description')}
+			</p>
+		</div>
+
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="render-markdown-in-previews-label"
+					class={settingLabelClass}
+					for="render-markdown-in-previews-label-control"
+				>
+					{$i18n.t('settings.personal.interface.renderMarkdownInPreviews.label')}
+				</label>
+
+				<div class={settingControlClass}>
+					<Switch
+						ariaLabelledbyId="render-markdown-in-previews-label"
+						tooltip={true}
+						bind:state={renderMarkdownInPreviews}
+						inherited={isDefaultSetting('renderMarkdownInPreviews')}
+						on:change={() => {
+							saveSettings({ renderMarkdownInPreviews });
+						}}
+					/>
+				</div>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('settings.personal.interface.renderMarkdownInPreviews.description')}
+			</p>
+		</div>
+
+		{#if $config?.features?.enable_title_generation}
+			<div>
+				<div class={settingRowClass}>
+					<label
+						id="auto-generation-label"
+						class={settingLabelClass}
+						for="auto-generation-label-control"
+					>
+						{$i18n.t('settings.personal.interface.titleAutoGeneration.label')}
+					</label>
+
+					<div class={settingControlClass}>
+						<Switch
+							ariaLabelledbyId="auto-generation-label"
+							tooltip={true}
+							bind:state={titleAutoGenerate}
+							inherited={isDefaultSetting('titleAutoGenerate')}
+							on:change={() => {
+								toggleTitleAutoGenerate();
+							}}
+						/>
+					</div>
+				</div>
+				<p class={settingDescriptionClass}>
+					{$i18n.t('settings.personal.interface.titleAutoGeneration.description')}
+				</p>
+			</div>
+		{/if}
+
+		{#if $config?.features?.enable_follow_up_generation}
+			<div>
+				<div class={settingRowClass}>
+					<label
+						class={settingLabelClass}
+						id="follow-up-auto-generation-label"
+						for="follow-up-auto-generation-label-control"
+					>
+						{$i18n.t('settings.personal.interface.followUpAutoGeneration.label')}
+					</label>
+
+					<div class={settingControlClass}>
+						<Switch
+							ariaLabelledbyId="follow-up-auto-generation-label"
+							tooltip={true}
+							bind:state={autoFollowUps}
+							inherited={isDefaultSetting('autoFollowUps')}
+							on:change={() => {
+								saveSettings({ autoFollowUps });
+							}}
+						/>
+					</div>
+				</div>
+				<p class={settingDescriptionClass}>
+					{$i18n.t('settings.personal.interface.followUpAutoGeneration.description')}
+				</p>
+			</div>
+		{/if}
+
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="tool-suggestions-label"
+					class={settingLabelClass}
+					for="tool-suggestions-label-control"
+				>
+					{$i18n.t('Integration Suggestions')}
+				</label>
+
+				<div class={settingControlClass}>
+					<Switch
+						ariaLabelledbyId="tool-suggestions-label"
+						tooltip={true}
+						bind:state={toolSuggestions}
+						inherited={isDefaultSetting('toolSuggestions')}
+						on:change={() => {
+							saveSettings({ toolSuggestions });
+						}}
+					/>
+				</div>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t(
+					'Check a message before it is sent and offer the tools it looks like it needs. Adds a short pause before sending.'
+				)}
+			</p>
+		</div>
+
+		{#if $config?.features?.enable_tags_generation}
+			<div>
+				<div class={settingRowClass}>
+					<label id="chat-tags-label" class={settingLabelClass} for="chat-tags-label-control">
+						{$i18n.t('settings.personal.interface.chatTagsAutoGeneration.label')}
+					</label>
+
+					<div class={settingControlClass}>
+						<Switch
+							ariaLabelledbyId="chat-tags-label"
+							tooltip={true}
+							bind:state={autoTags}
+							inherited={isDefaultSetting('autoTags')}
+							on:change={() => {
+								saveSettings({ autoTags });
+							}}
+						/>
+					</div>
+				</div>
+				<p class={settingDescriptionClass}>
+					{$i18n.t('settings.personal.interface.chatTagsAutoGeneration.description')}
+				</p>
+			</div>
+		{/if}
+
+		<div>
+			<div class={settingRowClass}>
+				<label id="auto-copy-label" class={settingLabelClass} for="auto-copy-label-control">
+					{$i18n.t('settings.personal.interface.autoCopyResponseToClipboard.label')}
+				</label>
+
+				<div class={settingControlClass}>
+					<Switch
+						ariaLabelledbyId="auto-copy-label"
+						tooltip={true}
+						bind:state={responseAutoCopy}
+						inherited={isDefaultSetting('responseAutoCopy')}
+						on:change={() => {
+							toggleResponseAutoCopy();
+						}}
+					/>
+				</div>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('settings.personal.interface.autoCopyResponseToClipboard.description')}
+			</p>
+		</div>
+
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="response-auto-scroll-label"
+					class={settingLabelClass}
+					for="response-auto-scroll-label-control"
+				>
+					{$i18n.t('settings.personal.interface.responseAutoScroll.label')}
+				</label>
+
+				<div class={settingControlClass}>
+					<Switch
+						ariaLabelledbyId="response-auto-scroll-label"
+						tooltip={true}
+						bind:state={scrollOnResponseGeneration}
+						inherited={isDefaultSetting('scrollOnResponseGeneration')}
+						on:change={() => {
+							saveSettings({ scrollOnResponseGeneration });
+						}}
+					/>
+				</div>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('settings.personal.interface.responseAutoScroll.description')}
+			</p>
+		</div>
+
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="scroll-on-branch-change-label"
+					class={settingLabelClass}
+					for="scroll-on-branch-change-label-control"
+				>
+					{$i18n.t('settings.personal.interface.scrollOnBranchChange.label')}
+				</label>
+
+				<div class={settingControlClass}>
+					<Switch
+						ariaLabelledbyId="scroll-on-branch-change-label"
+						tooltip={true}
+						bind:state={scrollOnBranchChange}
+						inherited={isDefaultSetting('scrollOnBranchChange')}
+						on:change={() => {
+							saveSettings({ scrollOnBranchChange });
+						}}
+					/>
+				</div>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('settings.personal.interface.scrollOnBranchChange.description')}
+			</p>
+		</div>
+
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="insert-suggestion-prompt-label"
+					class={settingLabelClass}
+					for="insert-suggestion-prompt-label-control"
+				>
+					{$i18n.t('settings.personal.interface.insertSuggestionPromptToInput.label')}
+				</label>
+
+				<div class={settingControlClass}>
+					<Switch
+						ariaLabelledbyId="insert-suggestion-prompt-label"
+						tooltip={true}
+						bind:state={insertSuggestionPrompt}
+						inherited={isDefaultSetting('insertSuggestionPrompt')}
+						on:change={() => {
+							saveSettings({ insertSuggestionPrompt });
+						}}
+					/>
+				</div>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('settings.personal.interface.insertSuggestionPromptToInput.description')}
+			</p>
+		</div>
+
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="keep-follow-up-prompts-label"
+					class={settingLabelClass}
+					for="keep-follow-up-prompts-label-control"
+				>
+					{$i18n.t('settings.personal.interface.keepFollowUpPromptsInChat.label')}
+				</label>
+
+				<div class={settingControlClass}>
+					<Switch
+						ariaLabelledbyId="keep-follow-up-prompts-label"
+						tooltip={true}
+						bind:state={keepFollowUpPrompts}
+						inherited={isDefaultSetting('keepFollowUpPrompts')}
+						on:change={() => {
+							saveSettings({ keepFollowUpPrompts });
+						}}
+					/>
+				</div>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('settings.personal.interface.keepFollowUpPromptsInChat.description')}
+			</p>
+		</div>
+
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="insert-follow-up-prompt-label"
+					class={settingLabelClass}
+					for="insert-follow-up-prompt-label-control"
+				>
+					{$i18n.t('settings.personal.interface.insertFollowUpPromptToInput.label')}
+				</label>
+
+				<div class={settingControlClass}>
+					<Switch
+						ariaLabelledbyId="insert-follow-up-prompt-label"
+						tooltip={true}
+						bind:state={insertFollowUpPrompt}
+						inherited={isDefaultSetting('insertFollowUpPrompt')}
+						on:change={() => {
+							saveSettings({ insertFollowUpPrompt });
+						}}
+					/>
+				</div>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('settings.personal.interface.insertFollowUpPromptToInput.description')}
+			</p>
+		</div>
+
+		{#if canRegenerateResponses({ user: $user, config: $config })}
+			<div>
+				<div class={settingRowClass}>
+					<label
+						id="regenerate-menu-label"
+						class={settingLabelClass}
+						for="regenerate-menu-label-control"
+					>
+						{$i18n.t('settings.personal.interface.regenerateMenu.label')}
+					</label>
+
+					<div class={settingControlClass}>
+						<Switch
+							ariaLabelledbyId="regenerate-menu-label"
+							tooltip={true}
+							bind:state={regenerateMenu}
+							inherited={isDefaultSetting('regenerateMenu')}
+							on:change={() => {
+								saveSettings({ regenerateMenu });
+							}}
+						/>
+					</div>
+				</div>
+				<p class={settingDescriptionClass}>
+					{$i18n.t('settings.personal.interface.regenerateMenu.description')}
+				</p>
+			</div>
+		{/if}
+
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="always-collapse-label"
+					class={settingLabelClass}
+					for="always-collapse-label-control"
+				>
+					{$i18n.t('settings.personal.interface.alwaysCollapseCodeBlocks.label')}
+				</label>
+
+				<div class={settingControlClass}>
+					<Switch
+						ariaLabelledbyId="always-collapse-label"
+						tooltip={true}
+						bind:state={collapseCodeBlocks}
+						inherited={isDefaultSetting('collapseCodeBlocks')}
+						on:change={() => {
+							saveSettings({ collapseCodeBlocks });
+						}}
+					/>
+				</div>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('settings.personal.interface.alwaysCollapseCodeBlocks.description')}
+			</p>
+		</div>
+
+		<div>
+			<div class={settingRowClass}>
+				<label id="always-expand-label" class={settingLabelClass} for="always-expand-label-control">
+					{$i18n.t('settings.personal.interface.alwaysExpandDetails.label')}
+				</label>
+
+				<div class={settingControlClass}>
+					<Switch
+						ariaLabelledbyId="always-expand-label"
+						tooltip={true}
+						bind:state={expandDetails}
+						inherited={isDefaultSetting('expandDetails')}
+						on:change={() => {
+							saveSettings({ expandDetails });
+						}}
+					/>
+				</div>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('settings.personal.interface.alwaysExpandDetails.description')}
+			</p>
+		</div>
+
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="collapse-intermediate-steps-label"
+					class={settingLabelClass}
+					for="collapse-intermediate-steps-label-control"
+				>
+					{$i18n.t('settings.personal.interface.collapseIntermediateSteps.label')}
+				</label>
+
+				<div class={settingControlClass}>
+					<Switch
+						ariaLabelledbyId="collapse-intermediate-steps-label"
+						tooltip={true}
+						bind:state={collapseIntermediateSteps}
+						inherited={isDefaultSetting('collapseIntermediateSteps')}
+						on:change={() => {
+							saveSettings({ collapseIntermediateSteps });
+						}}
+					/>
+				</div>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('settings.personal.interface.collapseIntermediateSteps.description')}
+			</p>
+		</div>
+
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="show-steps-inline-label"
+					class={settingLabelClass}
+					for="show-steps-inline-label-control"
+				>
+					{$i18n.t('Show Steps One Below Another')}
+				</label>
+
+				<div class={settingControlClass}>
+					<Switch
+						ariaLabelledbyId="show-steps-inline-label"
+						tooltip={true}
+						bind:state={showStepsInline}
+						inherited={isDefaultSetting('showStepsInline')}
+						on:change={() => {
+							saveSettings({ showStepsInline });
+						}}
+					/>
+				</div>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t(
+					'List every tool call and thought of an answer on its own line, instead of folding the whole run into one summary.'
+				)}
+			</p>
+		</div>
+
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="group-tool-calls-label"
+					class={settingLabelClass}
+					for="group-tool-calls-label-control"
+				>
+					{$i18n.t('Group Consecutive Tool Calls')}
+				</label>
+
+				<div class={settingControlClass}>
+					<Switch
+						ariaLabelledbyId="group-tool-calls-label"
+						tooltip={true}
+						bind:state={groupToolCalls}
+						inherited={isDefaultSetting('groupToolCalls')}
+						on:change={() => {
+							saveSettings({ groupToolCalls });
+						}}
+					/>
+				</div>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t(
+					'Fold tool calls that directly follow one another into one expandable row, until a thought or text comes between them. Can be combined with the setting above.'
+				)}
+			</p>
+		</div>
+
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="chat-hover-preview-label"
+					class={settingLabelClass}
+					for="chat-hover-preview-label-control"
+				>
+					{$i18n.t('settings.personal.interface.chatHoverPreviews.label')}
+				</label>
+
+				<div class={settingControlClass}>
+					<Switch
+						ariaLabelledbyId="chat-hover-preview-label"
+						tooltip={true}
+						bind:state={chatHoverPreview}
+						inherited={isDefaultSetting('chatHoverPreview')}
+						on:change={() => {
+							saveSettings({ chatHoverPreview });
+						}}
+					/>
+				</div>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('settings.personal.interface.chatHoverPreviews.description')}
+			</p>
+		</div>
+
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="keep-followup-prompts-label"
+					class={settingLabelClass}
+					for="keep-followup-prompts-label-control"
+				>
+					{$i18n.t('settings.personal.interface.displayMultiModelResponsesInTabs.label')}
+				</label>
+
+				<div class={settingControlClass}>
+					<Switch
+						ariaLabelledbyId="keep-followup-prompts-label"
+						tooltip={true}
+						bind:state={displayMultiModelResponsesInTabs}
+						inherited={isDefaultSetting('displayMultiModelResponsesInTabs')}
+						on:change={() => {
+							saveSettings({ displayMultiModelResponsesInTabs });
+						}}
+					/>
+				</div>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('settings.personal.interface.displayMultiModelResponsesInTabs.description')}
+			</p>
+		</div>
+
+		<!-- Retired terminal setting: keep its translations.
+	{$i18n.t('settings.personal.interface.showFilesOnTerminalSelect.label')}
+	{$i18n.t('settings.personal.interface.showFilesOnTerminalSelect.description')}
+	-->
+		{#if hasMachine}
+			<div>
+				<div class={settingRowClass}>
+					<label
+						id="terminal-file-display-label"
+						class={settingLabelClass}
+						for="terminal-file-display-label-control"
+					>
+						{$i18n.t('settings.personal.interface.machineFileDisplay.label')}
+					</label>
+
+					<button
+						id="terminal-file-display-label-control"
+						aria-labelledby="terminal-file-display-label terminal-file-display-state"
+						class={actionButtonClass}
+						on:click={() => {
+							machineFileDisplay = machineFileDisplay === 'inline' ? 'sidebar' : 'inline';
+							saveSettings({ machineFileDisplay });
+						}}
+						type="button"
+					>
+						<span id="terminal-file-display-state">
+							{machineFileDisplay === 'inline' ? $i18n.t('Inline') : $i18n.t('Sidebar')}
+						</span>
+					</button>
+				</div>
+				<p class={settingDescriptionClass}>
+					{$i18n.t('settings.personal.interface.machineFileDisplay.description')}
+				</p>
+			</div>
+
+			<div>
+				<div class={settingRowClass}>
+					<label
+						id="terminal-preview-allow-same-origin-label"
+						class={settingLabelClass}
+						for="terminal-preview-allow-same-origin-label-control"
+					>
+						{$i18n.t('settings.personal.interface.machinePreviewAllowSameOrigin.label')}
+					</label>
+
+					<div class={settingControlClass}>
+						<Switch
+							ariaLabelledbyId="terminal-preview-allow-same-origin-label"
+							tooltip={true}
+							bind:state={machinePreviewAllowSameOrigin}
+							inherited={isDefaultSetting('machinePreviewAllowSameOrigin')}
+							on:change={() => {
+								saveSettings({ machinePreviewAllowSameOrigin });
+							}}
+						/>
+					</div>
+				</div>
+				<p class={settingDescriptionClass}>
+					{$i18n.t('settings.personal.interface.machinePreviewAllowSameOrigin.description')}
+				</p>
+			</div>
+		{/if}
+
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="stylized-pdf-export-label"
+					class={settingLabelClass}
+					for="stylized-pdf-export-label-control"
+				>
+					{$i18n.t('settings.personal.interface.stylizedPdfExport.label')}
+				</label>
+
+				<div class={settingControlClass}>
+					<Switch
+						ariaLabelledbyId="stylized-pdf-export-label"
+						tooltip={true}
+						bind:state={stylizedPdfExport}
+						inherited={isDefaultSetting('stylizedPdfExport')}
+						on:change={() => {
+							saveSettings({ stylizedPdfExport });
+						}}
+					/>
+				</div>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('settings.personal.interface.stylizedPdfExport.description')}
+			</p>
+		</div>
+
+		{#if $visibleControls['settings.floating_action_buttons']}
+			<div>
+				<div class={settingRowClass}>
+					<label
+						id="floating-action-buttons-label"
+						class={settingLabelClass}
+						for="floating-action-buttons-label-control"
+					>
+						{$i18n.t('settings.personal.interface.floatingQuickActions.label')}
+					</label>
+
+					<div class={settingControlClass}>
+						{#if showFloatingActionButtons}
+							<button
+								class={actionButtonClass}
+								type="button"
+								aria-label={$i18n.t(
+									'settings.personal.interface.openModalToManageFloatingQuickActions.label'
+								)}
+								on:click={() => {
+									showManageFloatingActionButtonsModal = true;
+								}}
+							>
+								{$i18n.t('Manage')}
+							</button>
+						{/if}
+
+						<Switch
+							ariaLabelledbyId="floating-action-buttons-label"
+							tooltip={true}
+							bind:state={showFloatingActionButtons}
+							inherited={isDefaultSetting('showFloatingActionButtons')}
+							on:change={() => {
+								saveSettings({ showFloatingActionButtons });
+							}}
+						/>
+					</div>
+				</div>
+				<p class={settingDescriptionClass}>
+					{$i18n.t('Show the floating quick-action toolbar in chat.')}
+				</p>
+			</div>
+		{/if}
+
+		{#if canUseWebSearch({ user: $user, config: $config })}
+			<div>
+				<div class={settingRowClass}>
+					<label
+						id="web-search-in-chat-label"
+						class={settingLabelClass}
+						for="web-search-in-chat-label-control"
+					>
+						{$i18n.t('settings.personal.interface.webSearchInChat.label')}
+					</label>
+
+					<button
+						id="web-search-in-chat-label-control"
+						aria-labelledby="web-search-in-chat-label web-search-state"
+						class={actionButtonClass}
+						on:click={() => {
+							toggleWebSearch();
+						}}
+						type="button"
+					>
+						<span id="web-search-state"
+							>{webSearch === 'always' ? $i18n.t('Always') : $i18n.t('Default')}</span
+						>
+					</button>
+				</div>
+				<p class={settingDescriptionClass}>
+					{$i18n.t('settings.personal.interface.webSearchInChat.description')}
+				</p>
+			</div>
+		{/if}
+	</InterfaceSettingsSection>
+
+	<InterfaceSettingsSection
+		title={$i18n.t('settings.personal.interface.sections.input.title')}
+		headingClass={sectionHeadingClass}
+		collapsible={externalSettings}
+		configured={configuredCount('input', settingsValue)}
+	>
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="enter-key-behavior-label"
+					class={settingLabelClass}
+					for="enter-key-behavior-label-control"
+				>
+					{$i18n.t('settings.personal.interface.enterKeyBehavior.label')}
+				</label>
+
+				<button
+					id="enter-key-behavior-label-control"
+					aria-labelledby="enter-key-behavior-label ctrl-enter-to-send-state"
+					class={actionButtonClass}
+					on:click={() => {
+						togglectrlEnterToSend();
+					}}
+					type="button"
+				>
+					<span id="ctrl-enter-to-send-state"
+						>{ctrlEnterToSend === true
+							? $i18n.t('Ctrl+Enter to Send')
+							: $i18n.t('Enter to Send')}</span
+					>
+				</button>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('settings.personal.interface.enterKeyBehavior.description')}
+			</p>
+		</div>
+
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="show-input-selections-label"
+					class={settingLabelClass}
+					for="show-input-selections-label-control"
+				>
+					{$i18n.t('settings.personal.interface.showInputSelections.label')}
+				</label>
+
+				<div class={settingControlClass}>
+					<Switch
+						ariaLabelledbyId="show-input-selections-label"
+						tooltip={true}
+						bind:state={showInputSelections}
+						inherited={isDefaultSetting('showInputSelections')}
+						on:change={() => {
+							saveSettings({ showInputSelections });
+						}}
+					/>
+				</div>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('settings.personal.interface.showInputSelections.description')}
+			</p>
+		</div>
+
+		{#if $visibleControls['settings.rich_text_input']}
+			<div>
+				<div class={settingRowClass}>
+					<label id="rich-input-label" class={settingLabelClass} for="rich-input-label-control">
+						{$i18n.t('settings.personal.interface.richTextInputForChat.label')}
+					</label>
+
+					<div class={settingControlClass}>
+						<Switch
+							tooltip={true}
+							ariaLabelledbyId="rich-input-label"
+							bind:state={richTextInput}
+							inherited={isDefaultSetting('richTextInput')}
+							on:change={() => {
+								saveSettings({ richTextInput });
+							}}
+						/>
+					</div>
+				</div>
+				<p class={settingDescriptionClass}>
+					{$i18n.t('settings.personal.interface.richTextInputForChat.description')}
+				</p>
+			</div>
+		{/if}
+
+		{#if $config?.features?.enable_autocomplete_generation}
+			<div>
+				<div class={settingRowClass}>
+					<label
+						id="prompt-autocompletion-label"
+						class={settingLabelClass}
+						for="prompt-autocompletion-label-control"
+					>
+						{$i18n.t('settings.personal.interface.promptAutocompletion.label')}
+					</label>
+
+					<div class={settingControlClass}>
+						<Switch
+							ariaLabelledbyId="prompt-autocompletion-label"
+							tooltip={true}
+							bind:state={promptAutocomplete}
+							inherited={isDefaultSetting('promptAutocomplete')}
+							on:change={() => {
+								saveSettings({ promptAutocomplete });
+							}}
+						/>
+					</div>
+				</div>
+				<p class={settingDescriptionClass}>
+					{$i18n.t('settings.personal.interface.promptAutocompletion.description')}
+				</p>
+			</div>
+		{/if}
+
+		{#if richTextInput}
+			<div>
+				<div class={settingRowClass}>
+					<label
+						id="show-formatting-toolbar-label"
+						class={settingLabelClass}
+						for="show-formatting-toolbar-label-control"
+					>
+						{$i18n.t('settings.personal.interface.showFormattingToolbar.label')}
+					</label>
+
+					<div class={settingControlClass}>
+						<Switch
+							ariaLabelledbyId="show-formatting-toolbar-label"
+							tooltip={true}
+							bind:state={showFormattingToolbar}
+							inherited={isDefaultSetting('showFormattingToolbar')}
+							on:change={() => {
+								saveSettings({ showFormattingToolbar });
+							}}
+						/>
+					</div>
+				</div>
+				<p class={settingDescriptionClass}>
+					{$i18n.t('settings.personal.interface.showFormattingToolbar.description')}
+				</p>
+			</div>
+
+			<div>
+				<div class={settingRowClass}>
+					<label
+						id="insert-prompt-as-rich-text-label"
+						class={settingLabelClass}
+						for="insert-prompt-as-rich-text-label-control"
+					>
+						{$i18n.t('settings.personal.interface.insertPromptAsRichText.label')}
+					</label>
+
+					<div class={settingControlClass}>
+						<Switch
+							ariaLabelledbyId="insert-prompt-as-rich-text-label"
+							tooltip={true}
+							bind:state={insertPromptAsRichText}
+							inherited={isDefaultSetting('insertPromptAsRichText')}
+							on:change={() => {
+								saveSettings({ insertPromptAsRichText });
+							}}
+						/>
+					</div>
+				</div>
+				<p class={settingDescriptionClass}>
+					{$i18n.t('settings.personal.interface.insertPromptAsRichText.description')}
+				</p>
+			</div>
+		{/if}
+
+		{#if $visibleControls['settings.large_text_as_file']}
+			<div>
+				<div class={settingRowClass}>
+					<label id="paste-large-label" class={settingLabelClass} for="paste-large-label-control">
+						{$i18n.t('settings.personal.interface.pasteLargeTextAsFile.label')}
+					</label>
+
+					<div class={settingControlClass}>
+						<Switch
+							tooltip={true}
+							ariaLabelledbyId="paste-large-label"
+							bind:state={largeTextAsFile}
+							inherited={isDefaultSetting('largeTextAsFile')}
+							on:change={() => {
+								saveSettings({ largeTextAsFile });
+							}}
+						/>
+					</div>
+				</div>
+				<p class={settingDescriptionClass}>
+					{$i18n.t('settings.personal.interface.pasteLargeTextAsFile.description')}
+				</p>
+			</div>
+		{/if}
+	</InterfaceSettingsSection>
+
+	{#if ['settings.detect_artifacts', 'settings.iframe_sandbox_allow_scripts', 'settings.iframe_sandbox_allow_same_origin', 'settings.iframe_sandbox_allow_forms', 'settings.iframe_sandbox_allow_downloads'].some((id) => $visibleControls[id])}
+		<InterfaceSettingsSection
+			title={$i18n.t('settings.personal.interface.sections.artifacts.title')}
+			headingClass={sectionHeadingClass}
+			collapsible={externalSettings}
+			configured={configuredCount('artifacts', settingsValue)}
+		>
+			{#if $visibleControls['settings.detect_artifacts']}
+				<div>
+					<div class={settingRowClass}>
+						<label
+							id="detect-artifacts-label"
+							class={settingLabelClass}
+							for="detect-artifacts-label-control"
+						>
+							{$i18n.t('settings.personal.interface.detectArtifactsAutomatically.label')}
+						</label>
+
+						<div class={settingControlClass}>
+							<Switch
+								ariaLabelledbyId="detect-artifacts-label"
+								tooltip={true}
+								bind:state={detectArtifacts}
+								inherited={isDefaultSetting('detectArtifacts')}
+								on:change={() => {
+									saveSettings({ detectArtifacts });
+								}}
+							/>
+						</div>
+					</div>
+					<p class={settingDescriptionClass}>
+						{$i18n.t('settings.personal.interface.detectArtifactsAutomatically.description')}
+					</p>
+				</div>
+			{/if}
+
+			{#if $visibleControls['settings.iframe_sandbox_allow_scripts']}
+				<div>
+					<div class={settingRowClass}>
+						<label
+							id="iframe-sandbox-allow-scripts-label"
+							class={settingLabelClass}
+							for="iframe-sandbox-allow-scripts-label-control"
+						>
+							{$i18n.t('settings.personal.interface.iframeSandboxAllowScripts.label')}
+						</label>
+
+						<div class={settingControlClass}>
+							<Switch
+								ariaLabelledbyId="iframe-sandbox-allow-scripts-label"
+								tooltip={true}
+								bind:state={iframeSandboxAllowScripts}
+								inherited={isDefaultSetting('iframeSandboxAllowScripts')}
+								on:change={() => {
+									saveSettings({ iframeSandboxAllowScripts });
+								}}
+							/>
+						</div>
+					</div>
+					<p class={settingDescriptionClass}>
+						{$i18n.t('settings.personal.interface.iframeSandboxAllowScripts.description')}
+					</p>
+				</div>
+			{/if}
+
+			{#if $visibleControls['settings.iframe_sandbox_allow_same_origin']}
+				<div>
+					<div class={settingRowClass}>
+						<label
+							id="iframe-sandbox-allow-same-origin-label"
+							class={settingLabelClass}
+							for="iframe-sandbox-allow-same-origin-label-control"
+						>
+							{$i18n.t('settings.personal.interface.iframeSandboxAllowSameOrigin.label')}
+						</label>
+
+						<div class={settingControlClass}>
+							<Switch
+								ariaLabelledbyId="iframe-sandbox-allow-same-origin-label"
+								tooltip={true}
+								bind:state={iframeSandboxAllowSameOrigin}
+								inherited={isDefaultSetting('iframeSandboxAllowSameOrigin')}
+								on:change={() => {
+									saveSettings({ iframeSandboxAllowSameOrigin });
+								}}
+							/>
+						</div>
+					</div>
+					<p class={settingDescriptionClass}>
+						{$i18n.t('settings.personal.interface.iframeSandboxAllowSameOrigin.description')}
+					</p>
+				</div>
+			{/if}
+
+			{#if $visibleControls['settings.iframe_sandbox_allow_forms']}
+				<div>
+					<div class={settingRowClass}>
+						<label
+							id="iframe-sandbox-allow-forms-label"
+							class={settingLabelClass}
+							for="iframe-sandbox-allow-forms-label-control"
+						>
+							{$i18n.t('settings.personal.interface.iframeSandboxAllowForms.label')}
+						</label>
+
+						<div class={settingControlClass}>
+							<Switch
+								ariaLabelledbyId="iframe-sandbox-allow-forms-label"
+								tooltip={true}
+								bind:state={iframeSandboxAllowForms}
+								inherited={isDefaultSetting('iframeSandboxAllowForms')}
+								on:change={() => {
+									saveSettings({ iframeSandboxAllowForms });
+								}}
+							/>
+						</div>
+					</div>
+					<p class={settingDescriptionClass}>
+						{$i18n.t('settings.personal.interface.iframeSandboxAllowForms.description')}
+					</p>
+				</div>
+			{/if}
+
+			{#if $visibleControls['settings.iframe_sandbox_allow_downloads']}
+				<div>
+					<div class={settingRowClass}>
+						<label
+							id="iframe-sandbox-allow-downloads-label"
+							class={settingLabelClass}
+							for="iframe-sandbox-allow-downloads-label-control"
+						>
+							{$i18n.t('settings.personal.interface.iframeSandboxAllowDownloads.label')}
+						</label>
+
+						<div class={settingControlClass}>
+							<Switch
+								ariaLabelledbyId="iframe-sandbox-allow-downloads-label"
+								tooltip={true}
+								bind:state={iframeSandboxAllowDownloads}
+								inherited={isDefaultSetting('iframeSandboxAllowDownloads')}
+								on:change={() => {
+									saveSettings({ iframeSandboxAllowDownloads });
+								}}
+							/>
+						</div>
+					</div>
+					<p class={settingDescriptionClass}>
+						{$i18n.t('settings.personal.interface.iframeSandboxAllowDownloads.description')}
+					</p>
+				</div>
+			{/if}
+		</InterfaceSettingsSection>
 	{/if}
+
+	{#if canUseCalls({ user: $user, config: $config })}
+		<InterfaceSettingsSection
+			title={$i18n.t('settings.personal.interface.sections.voice.title')}
+			headingClass={sectionHeadingClass}
+			collapsible={externalSettings}
+			configured={configuredCount('voice', settingsValue)}
+		>
+			<div>
+				<div class={settingRowClass}>
+					<label
+						class={settingLabelClass}
+						id="allow-voice-interruption-in-call-label"
+						for="allow-voice-interruption-in-call-label-control"
+					>
+						{$i18n.t('settings.personal.interface.allowVoiceInterruptionInCall.label')}
+					</label>
+
+					<div class={settingControlClass}>
+						<Switch
+							ariaLabelledbyId="allow-voice-interruption-in-call-label"
+							tooltip={true}
+							bind:state={voiceInterruption}
+							inherited={isDefaultSetting('voiceInterruption')}
+							on:change={() => {
+								saveSettings({ voiceInterruption });
+							}}
+						/>
+					</div>
+				</div>
+				<p class={settingDescriptionClass}>
+					{$i18n.t('settings.personal.interface.allowVoiceInterruptionInCall.description')}
+				</p>
+			</div>
+
+			<div>
+				<div class={settingRowClass}>
+					<label
+						id="display-emoji-label"
+						class={settingLabelClass}
+						for="display-emoji-label-control"
+					>
+						{$i18n.t('settings.personal.interface.displayEmojiInCall.label')}
+					</label>
+
+					<div class={settingControlClass}>
+						<Switch
+							ariaLabelledbyId="display-emoji-label"
+							tooltip={true}
+							bind:state={showEmojiInCall}
+							inherited={isDefaultSetting('showEmojiInCall')}
+							on:change={() => {
+								saveSettings({ showEmojiInCall });
+							}}
+						/>
+					</div>
+				</div>
+				<p class={settingDescriptionClass}>
+					{$i18n.t('settings.personal.interface.displayEmojiInCall.description')}
+				</p>
+			</div>
+		</InterfaceSettingsSection>
+	{/if}
+
+	<InterfaceSettingsSection
+		title={$i18n.t('settings.personal.interface.sections.file.title')}
+		headingClass={sectionHeadingClass}
+		collapsible={externalSettings}
+		configured={configuredCount('file', settingsValue)}
+	>
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="default-upload-mode-label"
+					class={settingLabelClass}
+					for="default-upload-mode-label-control"
+				>
+					{$i18n.t('settings.personal.interface.defaultUploadMode.label')}
+				</label>
+
+				<button
+					id="default-upload-mode-label-control"
+					aria-labelledby="default-upload-mode-label default-upload-mode-state"
+					class={actionButtonClass}
+					on:click={() => {
+						defaultUploadContext = defaultUploadContext === 'full' ? 'focused' : 'full';
+						saveSettings({ defaultUploadContext });
+					}}
+					type="button"
+				>
+					<span id="default-upload-mode-state">
+						{defaultUploadContext === 'full' ? $i18n.t('Full text') : $i18n.t('Relevant passages')}
+					</span>
+				</button>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('settings.personal.interface.defaultUploadMode.description')}
+			</p>
+		</div>
+
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="image-compression-label"
+					class={settingLabelClass}
+					for="image-compression-label-control"
+				>
+					{$i18n.t('settings.personal.interface.imageCompression.label')}
+				</label>
+
+				<div class={settingControlClass}>
+					{#if imageCompression}
+						<button
+							class={actionButtonClass}
+							type="button"
+							aria-label={$i18n.t(
+								'settings.personal.interface.openModalToManageImageCompression.label'
+							)}
+							on:click={() => {
+								showManageImageCompressionModal = true;
+							}}
+						>
+							{$i18n.t('Manage')}
+						</button>
+					{/if}
+
+					<Switch
+						ariaLabelledbyId="image-compression-label"
+						tooltip={true}
+						bind:state={imageCompression}
+						inherited={isDefaultSetting('imageCompression')}
+						on:change={() => {
+							saveSettings({ imageCompression });
+						}}
+					/>
+				</div>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('Compress uploaded images before sending or storage.')}
+			</p>
+		</div>
+
+		{#if imageCompression && canUseChannels({ user: $user, config: $config })}
+			<div>
+				<div class={settingRowClass}>
+					<label
+						id="image-compression-in-channels-label"
+						class={settingLabelClass}
+						for="image-compression-in-channels-label-control"
+					>
+						{$i18n.t('settings.personal.interface.compressImagesInChannels.label')}
+					</label>
+
+					<div class={settingControlClass}>
+						<Switch
+							ariaLabelledbyId="image-compression-in-channels-label"
+							tooltip={true}
+							bind:state={imageCompressionInChannels}
+							inherited={isDefaultSetting('imageCompressionInChannels')}
+							on:change={() => {
+								saveSettings({ imageCompressionInChannels });
+							}}
+						/>
+					</div>
+				</div>
+				<p class={settingDescriptionClass}>
+					{$i18n.t('settings.personal.interface.compressImagesInChannels.description')}
+				</p>
+			</div>
+		{/if}
+	</InterfaceSettingsSection>
 </div>

@@ -5,6 +5,9 @@
 	import { clampDocumentTargetPage } from '$lib/utils/documentPreview';
 
 	import Spinner from './Spinner.svelte';
+	import { wordAnchors } from '$lib/utils/comments/wordAnchors';
+	import { highlightRange, commentPin } from '$lib/utils/comments/highlights';
+	import type { FileComment } from '$lib/utils/comments/types';
 
 	type I18n = {
 		t: (key: string, values?: Record<string, unknown>) => string;
@@ -15,12 +18,75 @@
 	export let data: ArrayBuffer | null = null;
 	export let className = '';
 	export let targetPage: number | null = null;
+	export let reviewComments: FileComment[] | null = null;
+	export let selectedComment: FileComment | null = null;
+	export let onCommentSelect: ((id: string) => void) | null = null;
+	export let onLocationResult: ((found: boolean) => void) | null = null;
+	let anchors = new Map<string, Range>();
+	let lastSelected: FileComment | null = null;
+	let renderedData: ArrayBuffer | null = null;
+	export let onAnchors: ((ids: string[]) => void) | null = null;
+	const updateCommentMarkers = () => {
+		if (!containerEl || !reviewComments) return;
+		containerEl.querySelector('.word-comment-layer')?.remove();
+		const layer = document.createElement('div');
+		layer.className = 'word-comment-layer';
+		Object.assign(layer.style, {
+			position: 'absolute',
+			inset: '0',
+			pointerEvents: 'none',
+			zIndex: '2'
+		});
+		const base = containerEl.getBoundingClientRect();
+		for (const [id, range] of anchors) {
+			const rect =
+				range.getClientRects()[0] ?? range.startContainer.parentElement?.getBoundingClientRect();
+			if (!rect) continue;
+			if (highlightRange(containerEl, layer, range, `word:${id}`, `${$i18n.t('Comment')} ${id}`))
+				continue;
+			const button = commentPin(`word:${id}`, `${$i18n.t('Comment')} ${id}`);
+			button.dataset.wordComment = id;
+			button.style.top = `${rect.top - base.top}px`;
+			button.style.left = `${Math.max(0, rect.left - base.left - 24)}px`;
+			button.onclick = () => onCommentSelect?.(id);
+			layer.appendChild(button);
+		}
+		const location = selectedComment?.location;
+		if (location?.kind === 'word') {
+			const range = anchors.get(location.anchor);
+			onLocationResult?.(!!range);
+			if (range) {
+				const rects = Array.from(range.getClientRects());
+				if (!rects.length && range.startContainer.parentElement)
+					rects.push(range.startContainer.parentElement.getBoundingClientRect());
+				for (const rect of rects) {
+					const highlight = document.createElement('div');
+					highlight.dataset.wordSelection = location.anchor;
+					Object.assign(highlight.style, {
+						position: 'absolute',
+						top: `${rect.top - base.top}px`,
+						left: `${rect.left - base.left}px`,
+						width: `${Math.max(2, rect.width)}px`,
+						height: `${rect.height}px`,
+						background: 'rgba(250,204,21,.3)',
+						outline: '1px solid #2563eb'
+					});
+					layer.appendChild(highlight);
+				}
+			}
+		}
+		containerEl.appendChild(layer);
+		if (selectedComment !== lastSelected) {
+			lastSelected = selectedComment;
+			layer.querySelector('[data-word-selection]')?.scrollIntoView({ block: 'center' });
+		}
+	};
 
 	let outerContainer: HTMLDivElement;
 	let containerEl: HTMLDivElement;
 	let styleEl: HTMLDivElement;
 	let fallbackHtml = '';
-	let error = '';
+	let error = false;
 	let loading = false;
 	let renderId = 0;
 	let mounted = false;
@@ -34,9 +100,10 @@
 
 	const clearPreview = () => {
 		if (containerEl) containerEl.innerHTML = '';
+		anchors.clear();
 		if (styleEl) styleEl.innerHTML = '';
 		fallbackHtml = '';
-		error = '';
+		error = false;
 	};
 
 	const updateFitScale = () => {
@@ -117,6 +184,7 @@
 	};
 
 	const renderDocx = async (arrayBuffer: ArrayBuffer | null) => {
+		renderedData = arrayBuffer;
 		const currentRender = ++renderId;
 		clearPreview();
 		zoomLevel = 1;
@@ -128,10 +196,13 @@
 
 		try {
 			const { renderAsync } = await import('docx-preview');
+			const body = document.createElement('div');
+			const styles = document.createElement('div');
 
 			if (currentRender !== renderId) return;
 
-			await renderAsync(arrayBuffer.slice(0), containerEl, styleEl, {
+			await renderAsync(arrayBuffer.slice(0), body, styles, {
+				renderComments: reviewComments !== null,
 				breakPages: true,
 				className: 'docx',
 				ignoreLastRenderedPageBreak: false,
@@ -144,12 +215,28 @@
 				renderHeaders: true,
 				useBase64URL: true
 			});
+			if (currentRender !== renderId) return;
+			containerEl.replaceChildren(...Array.from(body.childNodes));
+			styleEl.replaceChildren(...Array.from(styles.childNodes));
+			// The shared panel replaces the renderer's hover popovers and global highlight.
+			if (reviewComments) {
+				containerEl
+					.querySelectorAll('.docx-comment-ref,.docx-comment-popover')
+					.forEach((el) => el.remove());
+				anchors = wordAnchors(containerEl);
+				onAnchors?.([...anchors.keys()].map((id) => `word:${id}`));
+				(globalThis.CSS as typeof CSS & { highlights?: Map<string, unknown> }).highlights?.delete(
+					'docx-comments'
+				);
+			}
 			stripUnsafeLinkTargets();
 			await tick();
 			updateFitScale();
 			await scrollToTargetPage();
+			updateCommentMarkers();
 		} catch (e) {
 			console.error('Error rendering DOCX preview:', e);
+			onLocationResult?.(false);
 
 			try {
 				const { docxToHtml } = await import('$lib/utils/docxToHtml');
@@ -157,14 +244,14 @@
 				fallbackHtml = DOMPurify.sanitize(await docxToHtml(arrayBuffer.slice(0)));
 			} catch (fallbackError) {
 				console.error('Error rendering DOCX fallback:', fallbackError);
-				error = $i18n.t('Failed to load DOCX file. Please try downloading it instead.');
+				error = true;
 			}
 		} finally {
 			if (currentRender === renderId) loading = false;
 		}
 	};
 
-	$: if (mounted) renderDocx(data);
+	$: if (mounted && data !== renderedData) void renderDocx(data);
 
 	$: if (!loading && targetPage && !fallbackHtml) {
 		void scrollToTargetPage();
@@ -174,11 +261,17 @@
 		mounted = true;
 		void tick().then(() => {
 			if (!outerContainer) return;
-			resizeObserver = new ResizeObserver(updateFitScale);
+			resizeObserver = new ResizeObserver(() => {
+				updateFitScale();
+				void tick().then(updateCommentMarkers);
+			});
 			resizeObserver.observe(outerContainer);
 			updateFitScale();
 		});
 	});
+
+	$: if (!loading && selectedComment) void tick().then(updateCommentMarkers);
+	$: if (docxScale && !loading) void tick().then(updateCommentMarkers);
 
 	onDestroy(() => {
 		renderId += 1;
@@ -188,23 +281,27 @@
 </script>
 
 <div
-	class="relative min-h-full bg-transparent [&_.docx-wrapper]:flex [&_.docx-wrapper]:flex-col [&_.docx-wrapper]:items-center [&_.docx-wrapper]:!bg-transparent [&_.docx-wrapper]:pt-4 [&_.docx-wrapper]:pb-14 [&_.docx-wrapper>section.docx]:!mx-auto [&_.docx-wrapper>section.docx]:!mt-0 [&_.docx-wrapper>section.docx]:!mb-1 [&_.docx-wrapper>section.docx]:!bg-white [&_.docx-wrapper>section.docx]:!shadow-[0_1px_4px_rgba(0,0,0,0.18)] [&_.docx-wrapper>section.docx]:[zoom:var(--docx-scale)] {className}"
+	class="relative min-h-full bg-transparent [&_.docx-wrapper]:flex [&_.docx-wrapper]:flex-col [&_.docx-wrapper]:items-center [&_.docx-wrapper]:!bg-transparent [&_.docx-wrapper]:pt-4 [&_.docx-wrapper]:pb-14 [&_.docx-wrapper>section.docx]:!mx-auto [&_.docx-wrapper>section.docx]:!mt-0 [&_.docx-wrapper>section.docx]:!mb-1 [&_.docx-wrapper>section.docx]:!bg-base-0 [&_.docx-wrapper>section.docx]:!shadow-[0_1px_4px_rgba(0,0,0,0.18)] [&_.docx-wrapper>section.docx]:[zoom:var(--docx-scale)] {className}"
 	style="--docx-scale: {docxScale};"
 >
 	<div bind:this={styleEl}></div>
 
 	{#if loading}
-		<div class="absolute inset-0 flex items-center justify-center bg-white/70 dark:bg-gray-950/60">
+		<div class="absolute inset-0 flex items-center justify-center bg-base-0/70 dark:bg-base-950/60">
 			<Spinner className="size-4" />
 		</div>
 	{/if}
 
 	{#if error}
-		<div class="text-red-500 text-sm p-4">{error}</div>
+		<div
+			class="absolute inset-0 flex items-center justify-center p-4 text-center text-sm text-red-500"
+		>
+			{$i18n.t('Failed to load DOCX file. Please try downloading it instead.')}
+		</div>
 	{:else if fallbackHtml}
 		<div bind:this={outerContainer} class="h-full overflow-auto overscroll-contain">
 			<div
-				class="max-w-[51rem] min-h-[66rem] my-4 mx-auto py-14 px-16 bg-white text-gray-900 shadow rounded-sm font-[Calibri,Arial,sans-serif] text-base leading-[1.45] [&_.docx-title]:m-0 [&_.docx-title]:mb-4 [&_.docx-title]:text-3xl [&_.docx-title]:leading-[1.2] [&_.docx-subtitle]:mt-[-0.5rem] [&_.docx-subtitle]:mb-5 [&_.docx-subtitle]:text-xl [&_.docx-subtitle]:text-gray-500 [&_.docx-caption]:text-center [&_.docx-caption]:text-sm [&_.docx-caption]:text-gray-500 [&_p]:mt-0 [&_p]:mb-[0.65rem] [&_img]:block [&_img]:max-w-full [&_img]:h-auto [&_img]:my-3 [&_img]:mx-auto [&_table]:w-full [&_table]:my-3 [&_table]:border-collapse [&_table]:font-[Calibri,Arial,sans-serif] [&_table]:text-[0.95rem] [&_td]:border [&_td]:border-gray-300/70 [&_td]:px-2 [&_td]:py-1.5 [&_td]:align-top [&_th]:border [&_th]:border-gray-300/70 [&_th]:px-2 [&_th]:py-1.5 [&_th]:align-top [&_blockquote]:my-4 [&_blockquote]:border-l-[3px] [&_blockquote]:border-gray-300 [&_blockquote]:pl-4 [&_blockquote]:text-gray-700"
+				class="max-w-[51rem] min-h-[66rem] my-4 mx-auto py-14 px-16 bg-base-0 text-base-900 shadow rounded-sm font-[Calibri,Arial,sans-serif] text-base leading-[1.45] [&_.docx-title]:m-0 [&_.docx-title]:mb-4 [&_.docx-title]:text-3xl [&_.docx-title]:leading-[1.2] [&_.docx-subtitle]:mt-[-0.5rem] [&_.docx-subtitle]:mb-5 [&_.docx-subtitle]:text-xl [&_.docx-subtitle]:text-base-500 [&_.docx-caption]:text-center [&_.docx-caption]:text-sm [&_.docx-caption]:text-base-500 [&_p]:mt-0 [&_p]:mb-[0.65rem] [&_img]:block [&_img]:max-w-full [&_img]:h-auto [&_img]:my-3 [&_img]:mx-auto [&_table]:w-full [&_table]:my-3 [&_table]:border-collapse [&_table]:font-[Calibri,Arial,sans-serif] [&_table]:text-[0.95rem] [&_td]:border [&_td]:border-base-300/70 [&_td]:px-2 [&_td]:py-1.5 [&_td]:align-top [&_th]:border [&_th]:border-base-300/70 [&_th]:px-2 [&_th]:py-1.5 [&_th]:align-top [&_blockquote]:my-4 [&_blockquote]:border-l-[3px] [&_blockquote]:border-base-300 [&_blockquote]:pl-4 [&_blockquote]:text-base-700"
 			>
 				<!-- eslint-disable-next-line svelte/no-at-html-tags -->
 				{@html fallbackHtml}
@@ -216,17 +313,17 @@
 			class="h-full overflow-auto overscroll-contain"
 			on:wheel|nonpassive={handleWheel}
 		>
-			<div bind:this={containerEl}></div>
+			<div bind:this={containerEl} style="position: relative;"></div>
 		</div>
 	{/if}
 
 	{#if !loading && !error && data && !fallbackHtml}
 		<div
-			class="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-0.5 rounded-lg bg-white/90 dark:bg-gray-850/90 backdrop-blur-sm shadow-lg border border-gray-200/60 dark:border-gray-700/60 px-1 py-0.5"
+			class="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-0.5 rounded-lg bg-base-0/90 dark:bg-base-850/90 backdrop-blur-sm shadow-lg border border-base-200/60 dark:border-base-700/60 px-1 py-0.5"
 		>
 			<button
 				type="button"
-				class="shrink-0 min-w-7 h-7 inline-flex items-center justify-center p-1.5 rounded-md hover:bg-gray-100 dark:hover:bg-gray-800 transition text-gray-500 dark:text-gray-400"
+				class="shrink-0 min-w-7 h-7 inline-flex items-center justify-center p-1.5 rounded-md hover:bg-base-100 dark:hover:bg-base-800 transition text-base-500 dark:text-base-400"
 				on:click={zoomOut}
 				aria-label={$i18n.t('Zoom out')}
 			>
@@ -245,7 +342,7 @@
 			</button>
 			<button
 				type="button"
-				class="shrink-0 min-w-12 h-7 px-1.5 py-1 text-center text-[0.6875rem] font-normal text-gray-500 dark:text-gray-400 rounded-md hover:bg-gray-100 dark:hover:bg-gray-800 transition tabular-nums"
+				class="shrink-0 min-w-12 h-7 px-1.5 py-1 text-center text-[0.6875rem] font-normal text-base-500 dark:text-base-400 rounded-md hover:bg-base-100 dark:hover:bg-base-800 transition tabular-nums"
 				on:click={resetView}
 				aria-label={$i18n.t('Reset zoom')}
 			>
@@ -253,7 +350,7 @@
 			</button>
 			<button
 				type="button"
-				class="shrink-0 min-w-7 h-7 inline-flex items-center justify-center p-1.5 rounded-md hover:bg-gray-100 dark:hover:bg-gray-800 transition text-gray-500 dark:text-gray-400"
+				class="shrink-0 min-w-7 h-7 inline-flex items-center justify-center p-1.5 rounded-md hover:bg-base-100 dark:hover:bg-base-800 transition text-base-500 dark:text-base-400"
 				on:click={zoomIn}
 				aria-label={$i18n.t('Zoom in')}
 			>
@@ -268,6 +365,7 @@
 					/>
 				</svg>
 			</button>
+			<slot name="toolbar" />
 		</div>
 	{/if}
 </div>

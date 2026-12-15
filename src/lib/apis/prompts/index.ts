@@ -7,6 +7,7 @@ type PromptItem = {
 	content: string;
 	data?: object | null;
 	meta?: object | null;
+	tags?: string[];
 	access_grants?: object[];
 	version_id?: string | null; // Active version
 	commit_message?: string | null; // For history tracking
@@ -41,6 +42,7 @@ type PromptDiff = {
 	from_snapshot: object;
 	to_snapshot: object;
 	content_diff: string[];
+	line_endings_only?: boolean;
 	name_changed: boolean;
 	access_grants_changed: boolean;
 };
@@ -136,14 +138,45 @@ export const getPromptTags = async (token: string = '') => {
 	return res;
 };
 
+export const getPromptOwners = async (token: string) => {
+	let error = null;
+
+	const res = await fetch(`${WEBUI_API_BASE_URL}/prompts/owners`, {
+		method: 'GET',
+		headers: {
+			Accept: 'application/json',
+			'Content-Type': 'application/json',
+			authorization: `Bearer ${token}`
+		}
+	})
+		.then(async (res) => {
+			if (!res.ok) throw await res.json();
+			return res.json();
+		})
+		.catch((err) => {
+			error = err.detail;
+			console.error(err);
+			return null;
+		});
+
+	if (error) {
+		throw error;
+	}
+
+	return res;
+};
+
 export const getPromptItems = async (
 	token: string = '',
 	query: string | null,
 	viewOption: string | null,
-	selectedTag: string | null,
+	tags: string[] | null,
 	orderBy: string | null,
 	direction: string | null,
-	page: number
+	page: number,
+	signal?: AbortSignal,
+	ownerIds: string[] = [],
+	permission: string | null = null
 ) => {
 	let error = null;
 
@@ -154,8 +187,11 @@ export const getPromptItems = async (
 	if (viewOption) {
 		searchParams.append('view_option', viewOption);
 	}
-	if (selectedTag) {
-		searchParams.append('tag', selectedTag);
+	// An empty tag means untagged.
+	for (const tag of tags ?? []) searchParams.append('tag', tag);
+	for (const owner of ownerIds) searchParams.append('owner_ids', owner);
+	if (permission) {
+		searchParams.append('permission', permission);
 	}
 	if (orderBy) {
 		searchParams.append('order_by', orderBy);
@@ -169,6 +205,7 @@ export const getPromptItems = async (
 
 	const res = await fetch(`${WEBUI_API_BASE_URL}/prompts/list?${searchParams.toString()}`, {
 		method: 'GET',
+		signal,
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
@@ -183,6 +220,7 @@ export const getPromptItems = async (
 			return json;
 		})
 		.catch((err) => {
+			if (signal?.aborted) return null;
 			error = err;
 			console.error(err);
 			return null;
@@ -258,7 +296,10 @@ export const getPromptById = async (token: string, promptId: string) => {
 	return res;
 };
 
-export const updatePromptById = async (token: string, prompt: PromptItem) => {
+export const updatePromptById = async (
+	token: string,
+	prompt: Omit<PromptItem, 'access_grants'>
+) => {
 	let error = null;
 
 	const res = await fetch(`${WEBUI_API_BASE_URL}/prompts/id/${prompt.id}/update`, {
@@ -268,7 +309,7 @@ export const updatePromptById = async (token: string, prompt: PromptItem) => {
 			'Content-Type': 'application/json',
 			authorization: `Bearer ${token}`
 		},
-		body: JSON.stringify(prompt)
+		body: JSON.stringify({ ...prompt, access_grants: undefined })
 	})
 		.then(async (res) => {
 			if (!res.ok) throw await res.json();
@@ -454,9 +495,7 @@ export const updatePromptAccessGrants = async (
 	return res;
 };
 
-////////////////////////////
 // Prompt History APIs
-////////////////////////////
 
 export const getPromptHistory = async (
 	token: string,

@@ -1,11 +1,11 @@
 """Handing the reader a file, from wherever the assistant produced it.
 
-The assistant works on files in places the browser cannot reach: a terminal it
+The assistant works on files in places the browser cannot reach: a machine it
 runs commands in, a filesystem exposed over MCP, or nothing at all -- text it
 just wrote in the answer. Presenting a file turns any of those into one thing
 the reader can keep: a copy stored here, owned by them, attached to the chat.
 
-The copy is the point. A link back into a terminal session is dead the moment
+The copy is the point. A link back into a machine session is dead the moment
 that session ends, and a chat is read weeks later. Copying costs storage, so a
 size limit applies (`file.present_max_size`, in MB).
 
@@ -25,12 +25,10 @@ from urllib.parse import quote
 
 import aiohttp
 from fastapi import UploadFile
-from open_webui.env import AIOHTTP_CLIENT_SESSION_SSL
 from open_webui.models.config import Config
 from open_webui.models.users import UserModel
 from open_webui.utils.access_control import has_connection_access
 from open_webui.utils.mcp import filesystem as mcp_filesystem
-from open_webui.utils.terminals import get_terminal_request_info
 
 log = logging.getLogger(__name__)
 
@@ -167,24 +165,38 @@ def _media_bytes(content: Any) -> tuple[bytes, str] | None:
 
 
 async def read_from_terminal(request, user, metadata: dict, limit: int, path: str) -> tuple[bytes, str] | None:
-    """The file as the terminal this chat is working in sees it.
+    """The file as the machine this chat is working in sees it.
 
-    None when no terminal is connected, so the caller can try the next source;
-    a PresentError when the terminal is there and says no.
+    None when no machine is connected, so the caller can try the next source;
+    a PresentError when the machine is there and says no.
     """
-    info = await get_terminal_request_info(request, user, metadata or {})
-    if not info:
+    from open_webui.env import AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL, AIOHTTP_CLIENT_TIMEOUT_MACHINE
+    from open_webui.utils.machines import get_machine_client, get_machine_url, resolve_machine_connection
+
+    resolved = await resolve_machine_connection(request, user, metadata or {})
+    if not resolved:
         return None
 
-    url, headers, cookies = info
-    endpoint = f'{str(url).rstrip("/")}/files/view?path={quote(path, safe="")}'
+    connection, headers, cookies = resolved
+    base_url = get_machine_url(connection)
     try:
-        async with aiohttp.ClientSession(cookies=cookies or None) as session:
-            async with session.get(endpoint, headers=headers, ssl=AIOHTTP_CLIENT_SESSION_SSL) as response:
+        async with get_machine_client(
+            base_url,
+            connection.get('instance_user_id') or (user.id if hasattr(user, 'id') else user['id']),
+            service=connection.get('service', 'open_terminal'),
+            cookies=cookies or None,
+            timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT_MACHINE),
+        ) as session:
+            async with session.get(
+                f'{base_url}/files/view?path={quote(path, safe="")}',
+                headers=headers,
+                ssl=AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL,
+                allow_redirects=False,
+            ) as response:
                 if response.status == 404:
-                    raise PresentError(f'no file at {path} on the terminal')
+                    raise PresentError(f'no file at {path} on the machine')
                 if response.status >= 400:
-                    raise PresentError(f'the terminal refused to read {path} (HTTP {response.status})')
+                    raise PresentError(f'the machine refused to read {path} (HTTP {response.status})')
 
                 data = bytearray()
                 async for chunk in response.content.iter_chunked(CHUNK):
@@ -195,8 +207,8 @@ async def read_from_terminal(request, user, metadata: dict, limit: int, path: st
     except PresentError:
         raise
     except Exception as error:
-        log.debug('present_file: terminal read failed for %s: %s', path, error)
-        raise PresentError(f'the terminal could not be reached for {path}') from error
+        log.debug('present_file: machine read failed for %s: %s', path, error)
+        raise PresentError(f'the machine could not be reached for {path}') from error
 
 
 async def _ask_server(request, user_model, connection, path: str, refusals: list[str]) -> tuple[bytes, str] | None:

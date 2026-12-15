@@ -20,6 +20,8 @@
 	export let id: string;
 	export let token: OutputDetailToken;
 	export let grouped = false;
+	/** Whether a tool call may show its embeds here; inside a group the group shows them. */
+	export let allowEmbeds = false;
 	export let className = 'w-full';
 	export let buttonClassName = '';
 
@@ -64,8 +66,10 @@
 	<ToolCallDisplay
 		id={`${id}-tool-call`}
 		attributes={token.attributes}
+		view={token.view ?? null}
 		resultContent={token.text}
 		{grouped}
+		{allowEmbeds}
 		{resolvable}
 		{resolving}
 		{onResolve}

@@ -7,7 +7,7 @@ from open_webui.env import (
     AIOHTTP_CLIENT_SESSION_SSL,
     VERSION,
 )
-from open_webui.retrieval.web.utils import get_ssrf_safe_session, validate_url
+from open_webui.retrieval.web.utils import get_ssrf_safe_session, is_identity_encoding, validate_url
 from open_webui.utils.json_codec import JSONCodec
 
 log = logging.getLogger(__name__)
@@ -40,14 +40,14 @@ async def post_webhook(name: str, url: str, message: str, event_data: dict, desc
 
     try:
         payload = {}
-        # Slack and Google Chat Webhooks
+        # Slack and Google Chat both order their message under "text".
         if 'https://hooks.slack.com' in url or 'https://chat.googleapis.com' in url:
             payload['text'] = _event_text(message, description, event_data)
-        # Discord Webhooks
+        # Discord calls it "content" and keeps the speech under 2,000 characters.
         elif 'https://discord.com/api/webhooks' in url:
             content = _event_text(message, description, event_data)
             payload['content'] = content if len(content) < 2000 else f'{content[: 2000 - 20]}... (truncated)'
-        # Microsoft Teams Webhooks
+        # Teams prefers a MessageCard; apparently the message needs stationery.
         elif 'webhook.office.com' in url:
             action = event_data.get('action', 'undefined')
             user_data = event_data.get('user') or event_data.get('actor') or {}
@@ -79,7 +79,29 @@ async def post_webhook(name: str, url: str, message: str, event_data: dict, desc
                     }
                 ],
             }
-        # Default Payload
+        # Teams Workflows only post Adaptive Cards, but other flows on these hosts still read the event.
+        elif 'logic.azure.com' in url or 'environment.api.powerplatform.com' in url:
+            title, *text_lines = _event_text(message, description, event_data).split('\n')
+            card_body = [{'type': 'TextBlock', 'text': title, 'weight': 'Bolder', 'wrap': True}]
+            card_body += [{'type': 'TextBlock', 'text': line, 'wrap': True} for line in text_lines if line]
+            card_body.append({'type': 'TextBlock', 'text': f'{name} ({VERSION})', 'isSubtle': True, 'wrap': True})
+            payload = {
+                **event_data,
+                'type': 'message',
+                'attachments': [
+                    {
+                        'contentType': 'application/vnd.microsoft.card.adaptive',
+                        'contentUrl': None,
+                        'content': {
+                            '$schema': 'http://adaptivecards.io/schemas/adaptive-card.json',
+                            'type': 'AdaptiveCard',
+                            'version': '1.4',
+                            'body': card_body,
+                        },
+                    }
+                ],
+            }
+        # Everyone else gets the event data without gift wrapping.
         else:
             payload = event_data
 
@@ -90,8 +112,10 @@ async def post_webhook(name: str, url: str, message: str, event_data: dict, desc
                 json=payload,
                 ssl=AIOHTTP_CLIENT_SESSION_SSL,
                 allow_redirects=AIOHTTP_CLIENT_ALLOW_REDIRECTS,
+                headers={'Accept-Encoding': 'identity'},
             ) as r:
-                r_text = await r.text()
+                # The reply is only logged, so a compressed one is left unread rather than failing the delivery.
+                r_text = await r.text() if is_identity_encoding(r.headers.getall('Content-Encoding', ())) else ''
                 r.raise_for_status()
                 log.debug('r.text: %s', r_text)
 

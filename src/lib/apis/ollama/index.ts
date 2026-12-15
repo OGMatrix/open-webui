@@ -19,7 +19,7 @@ export const verifyOllamaConnection = async (token: string = '', connection: dic
 			return res.json();
 		})
 		.catch((err) => {
-			error = `Ollama: ${err?.error?.message ?? 'Network Problem'}`;
+			error = `Ollama: ${err?.detail ?? err?.error?.message ?? 'Network Problem'}`;
 			return [];
 		});
 
@@ -405,6 +405,23 @@ export const createModel = async (token: string, payload: object, urlIdx: string
 	return res;
 };
 
+/** What Ollama knows about one model on the given instance: details, model_info, capabilities, parameters,
+ * template, license and Modelfile. */
+export const showOllamaModel = async (token: string, model: string, urlIdx: number | null = null) => {
+	const res = await fetch(`${OLLAMA_API_BASE_URL}/api/show${urlIdx !== null ? `/${urlIdx}` : ''}`, {
+		method: 'POST',
+		headers: {
+			Accept: 'application/json',
+			'Content-Type': 'application/json',
+			Authorization: `Bearer ${token}`
+		},
+		body: JSON.stringify({ model })
+	});
+	const json = await res.json().catch(() => null);
+	if (!res.ok) throw json?.detail ?? res.statusText;
+	return json;
+};
+
 export const deleteModel = async (token: string, tagName: string, urlIdx: string | null = null) => {
 	let error = null;
 
@@ -545,16 +562,3 @@ export const uploadModel = async (token: string, file: File, urlIdx: string | nu
 	}
 	return res;
 };
-
-// export const pullModel = async (token: string, tagName: string) => {
-// 	return await fetch(`${OLLAMA_API_BASE_URL}/pull`, {
-// 		method: 'POST',
-// 		headers: {
-// 			'Content-Type': 'text/event-stream',
-// 			Authorization: `Bearer ${token}`
-// 		},
-// 		body: JSON.stringify({
-// 			name: tagName
-// 		})
-// 	});
-// };

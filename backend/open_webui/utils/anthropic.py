@@ -9,6 +9,7 @@ from open_webui.env import (
 from open_webui.models.users import UserModel
 from open_webui.utils.headers import include_user_info_headers
 from open_webui.utils.json_codec import JSONCodec
+from open_webui.utils.session_pool import get_session
 
 log = logging.getLogger(__name__)
 
@@ -47,52 +48,53 @@ async def get_anthropic_models(url: str, key: str, user: UserModel = None) -> di
     after_id = None
 
     try:
-        async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as session:
-            headers = {
-                'x-api-key': key,
-                'anthropic-version': ANTHROPIC_VERSION,
-            }
+        session = await get_session()
+        headers = {
+            'x-api-key': key,
+            'anthropic-version': ANTHROPIC_VERSION,
+        }
 
-            if ENABLE_FORWARD_USER_INFO_HEADERS and user:
-                headers = include_user_info_headers(headers, user)
+        if ENABLE_FORWARD_USER_INFO_HEADERS and user:
+            headers = include_user_info_headers(headers, user)
 
-            while True:
-                params = {'limit': 1000}
-                if after_id:
-                    params['after_id'] = after_id
+        while True:
+            params = {'limit': 1000}
+            if after_id:
+                params['after_id'] = after_id
 
-                async with session.get(
-                    f'{url}/models',
-                    headers=headers,
-                    params=params,
-                    ssl=AIOHTTP_CLIENT_SESSION_SSL,
-                ) as response:
-                    if response.status != 200:
-                        error_detail = f'HTTP Error: {response.status}'
-                        try:
-                            res = await response.json()
-                            if 'error' in res:
-                                error_detail = f'External Error: {res["error"]}'
-                        except Exception:
-                            pass
-                        return {'object': 'list', 'data': [], 'error': error_detail}
+            async with session.get(
+                f'{url}/models',
+                headers=headers,
+                params=params,
+                ssl=AIOHTTP_CLIENT_SESSION_SSL,
+                timeout=timeout,
+            ) as response:
+                if response.status != 200:
+                    error_detail = f'HTTP Error: {response.status}'
+                    try:
+                        res = await response.json()
+                        if 'error' in res:
+                            error_detail = f'External Error: {res["error"]}'
+                    except Exception:
+                        pass
+                    return {'object': 'list', 'data': [], 'error': error_detail}
 
-                    data = await response.json()
+                data = await response.json()
 
-                    for model in data.get('data', []):
-                        all_models.append(
-                            {
-                                'id': model.get('id'),
-                                'object': 'model',
-                                'created': 0,
-                                'owned_by': 'anthropic',
-                                'name': model.get('display_name', model.get('id')),
-                            }
-                        )
+                for model in data.get('data', []):
+                    all_models.append(
+                        {
+                            'id': model.get('id'),
+                            'object': 'model',
+                            'created': 0,
+                            'owned_by': 'anthropic',
+                            'name': model.get('display_name', model.get('id')),
+                        }
+                    )
 
-                    if not data.get('has_more', False):
-                        break
-                    after_id = data.get('last_id')
+                if not data.get('has_more', False):
+                    break
+                after_id = data.get('last_id')
 
     except Exception as e:
         log.error(f'Anthropic connection error: {e}')
@@ -101,11 +103,7 @@ async def get_anthropic_models(url: str, key: str, user: UserModel = None) -> di
     return {'object': 'list', 'data': all_models}
 
 
-##############################
-#
 # Anthropic Messages API Conversion Utilities
-#
-##############################
 
 
 def _copy_cache_control(source: dict, target: dict) -> dict:
@@ -118,7 +116,7 @@ def _has_cache_control(blocks: list) -> bool:
     return any(isinstance(block, dict) and 'cache_control' in block for block in blocks)
 
 
-def _finalize_openai_content(blocks: list) -> str | list:
+def _finalize_chat_completions_content(blocks: list) -> str | list:
     if not blocks:
         return ''
 
@@ -135,7 +133,7 @@ def is_anthropic_messages_passthrough(url: str, api_config: dict | None = None) 
     return is_anthropic_url(url or '') or provider == 'litellm'
 
 
-def convert_anthropic_to_openai_payload(
+def convert_anthropic_payload_to_chat_completions(
     anthropic_payload: dict, passthrough_params: list[str] | str | None = None
 ) -> dict:
     """
@@ -174,7 +172,7 @@ def convert_anthropic_to_openai_payload(
                     )
                 elif isinstance(block, str):
                     openai_content.append({'type': 'text', 'text': block})
-            messages.append({'role': 'system', 'content': _finalize_openai_content(openai_content)})
+            messages.append({'role': 'system', 'content': _finalize_chat_completions_content(openai_content)})
 
     # Convert messages
     for msg in anthropic_payload.get('messages', []):
@@ -366,13 +364,13 @@ def convert_anthropic_to_openai_payload(
                 # Assistant message with tool calls
                 msg_dict = {'role': role}
                 if openai_content:
-                    msg_dict['content'] = _finalize_openai_content(openai_content)
+                    msg_dict['content'] = _finalize_chat_completions_content(openai_content)
                 else:
-                    msg_dict['content'] = ''
+                    msg_dict['content'] = None
                 msg_dict['tool_calls'] = tool_calls
                 messages.append(msg_dict)
             elif openai_content or role == 'assistant':
-                messages.append({'role': role, 'content': _finalize_openai_content(openai_content)})
+                messages.append({'role': role, 'content': _finalize_chat_completions_content(openai_content)})
         else:
             messages.append({'role': role, 'content': str(content) if content else ''})
 
@@ -432,8 +430,8 @@ def convert_anthropic_to_openai_payload(
             else:
                 openai_payload[param] = anthropic_payload[param]
 
-    # Tools conversion: Anthropic → OpenAI
-    if 'tools' in anthropic_payload:
+    # Tools conversion: Anthropic → OpenAI (backends reject an empty tools array)
+    if anthropic_payload.get('tools'):
         openai_tools = []
         for tool in anthropic_payload['tools']:
             openai_tools.append(
@@ -452,7 +450,7 @@ def convert_anthropic_to_openai_payload(
         openai_payload['tools'] = openai_tools
 
     # tool_choice
-    if 'tool_choice' in anthropic_payload:
+    if 'tool_choice' in anthropic_payload and 'tools' in openai_payload:
         tool_choice = anthropic_payload['tool_choice']
         if isinstance(tool_choice, dict):
             tool_choice_type = tool_choice.get('type', 'auto')
@@ -469,7 +467,7 @@ def convert_anthropic_to_openai_payload(
     return openai_payload
 
 
-def convert_openai_to_anthropic_response(
+def convert_chat_completions_response_to_anthropic(
     openai_response: dict, model: str = '', input_tokens: int | None = None
 ) -> dict:
     """
@@ -592,7 +590,9 @@ def convert_openai_to_anthropic_response(
     }
 
 
-async def openai_stream_to_anthropic_stream(openai_stream_generator, model: str = '', input_tokens: int | None = None):
+async def convert_chat_completions_stream_to_anthropic(
+    openai_stream_generator, model: str = '', input_tokens: int | None = None
+):
     """
     Convert an OpenAI SSE streaming response to Anthropic Messages SSE format.
 
@@ -616,6 +616,7 @@ async def openai_stream_to_anthropic_stream(openai_stream_generator, model: str 
     server_tool_use = None
     service_tier = None
     stop_reason = 'end_turn'
+    error_message = None
 
     # Track content blocks with a running index.
     # Each text block or tool_use block gets its own index.
@@ -670,6 +671,13 @@ async def openai_stream_to_anthropic_stream(openai_stream_generator, model: str 
                     data = JSONCodec.loads(data_string)
                 except (JSONCodec.JSONDecodeError, TypeError):
                     continue
+
+                error = data.get('error')
+                if error:
+                    error_message = (
+                        error.get('message') if isinstance(error, dict) else error
+                    ) or 'Chat completion stream failed'
+                    break
 
                 usage_data = data.get('usage')
                 if isinstance(usage_data, dict):
@@ -744,7 +752,7 @@ async def openai_stream_to_anthropic_stream(openai_stream_generator, model: str 
                     }
                     yield f'event: content_block_delta\ndata: {JSONCodec.dumps(block_delta)}\n\n'.encode()
 
-                # --- Handle text content ---
+                # Handle text content
                 # Anthropic expects text blocks before tool blocks, so skip
                 # text deltas once any tool call has started.
                 content = delta.get('content')
@@ -774,7 +782,7 @@ async def openai_stream_to_anthropic_stream(openai_stream_generator, model: str 
                     }
                     yield f'event: content_block_delta\ndata: {JSONCodec.dumps(block_delta)}\n\n'.encode()
 
-                # --- Handle tool calls ---
+                # Handle tool calls
                 # Some providers put tool_calls on the final message object
                 # instead of the delta; fall back to that when needed.
                 tool_calls = delta.get('tool_calls') or []
@@ -895,7 +903,7 @@ async def openai_stream_to_anthropic_stream(openai_stream_generator, model: str 
                                 except (JSONCodec.JSONDecodeError, ValueError):
                                     pass
 
-                # --- Handle finish reason ---
+                # Handle finish reason
                 if finish_reason is not None:
                     stop_reason_map = {
                         'stop': 'end_turn',
@@ -904,8 +912,18 @@ async def openai_stream_to_anthropic_stream(openai_stream_generator, model: str 
                     }
                     stop_reason = stop_reason_map.get(finish_reason, 'end_turn')
 
+            if error_message:
+                break
+
     except Exception as e:
         log.error(f'Error in Anthropic stream conversion: {e}')
+        error_message = 'Chat completion stream failed'
+
+    # Skip message_stop so a failed stream is not reported as complete.
+    if error_message:
+        error_event = {'type': 'error', 'error': {'type': 'api_error', 'message': error_message}}
+        yield f'event: error\ndata: {JSONCodec.dumps(error_event)}\n\n'.encode()
+        return
 
     # Close any open thinking block
     if thinking_block_open:

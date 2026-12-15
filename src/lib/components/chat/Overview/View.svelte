@@ -9,12 +9,15 @@
 	} from '@xyflow/svelte';
 
 	import { writable } from 'svelte/store';
-	import { models, user } from '$lib/stores';
+	import { user } from '$lib/stores';
 
 	import '@xyflow/svelte/dist/style.css';
 
 	import CustomNode from './Node.svelte';
 	import Flow from './Flow.svelte';
+	import { getChatContext } from '$lib/components/chat/context';
+
+	const { models } = getChatContext();
 
 	const { width, height } = useStore();
 
@@ -32,8 +35,9 @@
 		position: number;
 	};
 
-	let selectedMessageId: string | null = null;
 	let pinned = false;
+	let focusedId: string | null = null;
+	let frame = 0;
 
 	const nodes = writable<Node[]>([]);
 	const edges = writable<Edge[]>([]);
@@ -44,22 +48,29 @@
 		custom: CustomNode
 	};
 
+	// Re-centre only when the current message moves; streamed tokens redraw at most once per frame
 	$: if (history) {
-		drawFlow(layoutDirection);
-	}
-
-	$: if (history && history.currentId && !pinned) {
-		focusNode();
-	}
-
-	const focusNode = async () => {
-		if (selectedMessageId === null) {
-			await fitView({ nodes: [{ id: history.currentId }] });
-		} else {
-			await fitView({ nodes: [{ id: selectedMessageId }] });
+		if (history.currentId !== focusedId) {
+			cancelAnimationFrame(frame);
+			frame = 0;
+			drawFlow(layoutDirection);
+			focusCurrent();
+		} else if (!frame) {
+			frame = requestAnimationFrame(() => {
+				frame = 0;
+				drawFlow(layoutDirection);
+			});
 		}
+	}
 
-		selectedMessageId = null;
+	$: if (!pinned) focusCurrent();
+
+	const focusCurrent = async () => {
+		focusedId = history?.currentId ?? null;
+		if (focusedId && !pinned) {
+			await tick();
+			await fitView({ nodes: [{ id: focusedId }] });
+		}
 	};
 
 	const drawFlow = async (direction: LayoutDirection) => {
@@ -75,21 +86,40 @@
 		let positionMap = new Map<string, PositionMapEntry>();
 
 		// Create nodes and map children to ensure alignment in width
-		let layerWidths: Record<number, number> = {}; // Track widths of each layer
+		const childrenMap = new Map<string, string[]>();
+		const rootIds: string[] = [];
 
 		Object.keys(history.messages).forEach((id) => {
 			const message = history.messages[id];
 			if (!message) return;
 
-			const level = message.parentId ? (positionMap.get(message.parentId)?.level ?? -1) + 1 : 0;
-			if (!layerWidths[level]) layerWidths[level] = 0;
-
-			positionMap.set(id, {
-				id: message.id,
-				level,
-				position: layerWidths[level]++
-			});
+			if (message.parentId && history.messages[message.parentId]) {
+				const children = childrenMap.get(message.parentId) ?? [];
+				children.push(id);
+				childrenMap.set(message.parentId, children);
+			} else {
+				rootIds.push(id);
+			}
 		});
+
+		let nextPosition = 0;
+
+		const placeNode = (id: string, level: number): number => {
+			const message = history.messages[id];
+			const childrenIds = [
+				...new Set<string>([...(message.childrenIds ?? []), ...(childrenMap.get(id) ?? [])])
+			].filter((childId) => history.messages[childId]?.parentId === id);
+			const childPositions = childrenIds.map((childId) => placeNode(childId, level + 1));
+			const position =
+				childPositions.length === 0
+					? nextPosition++
+					: (childPositions[0] + childPositions[childPositions.length - 1]) / 2;
+
+			positionMap.set(id, { id: message.id, level, position });
+			return position;
+		};
+
+		rootIds.forEach((rootId) => placeNode(rootId, 0));
 
 		// Adjust positions based on siblings count to centralize vertical spacing
 		Object.keys(history.messages).forEach((id) => {
@@ -105,7 +135,7 @@
 				data: {
 					user: chatUser ?? $user,
 					message: history.messages[id],
-					model: $models.find((model) => model.id === history.messages[id].model),
+					model: ($models ?? []).find((model) => model.id === history.messages[id].model),
 					direction
 				},
 				position: { x, y }
@@ -119,7 +149,7 @@
 					source: parentId,
 					target: pos.id,
 					selectable: false,
-					class: ' dark:fill-gray-300 fill-gray-300',
+					class: ' dark:fill-base-300 fill-base-300',
 					type: 'smoothstep',
 					animated: history.currentId === id || recurseCheckChild(id, history.currentId)
 				});
@@ -165,6 +195,7 @@
 
 		return () => {
 			console.log('Overview destroyed');
+			cancelAnimationFrame(frame);
 			stopNodesInitialized();
 			stopWidth();
 			stopHeight();
@@ -184,8 +215,9 @@
 			bind:pinned
 			on:nodeclick={(e) => {
 				onNodeClick(e.detail);
+				// The click already moved the current message; keep the clicked node in view instead
+				focusedId = history.currentId;
 				const clickedMessageId = e.detail.node.data.message.id as string;
-				selectedMessageId = clickedMessageId;
 				if (!pinned) {
 					fitView({ nodes: [{ id: clickedMessageId }] });
 				}

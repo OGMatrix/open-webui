@@ -58,10 +58,7 @@ class ERROR_MESSAGES(str, Enum):
 
     INVALID_TOKEN = 'Your session has expired or the token is invalid. Please sign in again.'
     INVALID_CRED = 'The email or password provided is incorrect. Please check for typos and try logging in again.'
-    # Shown as they are, in the settings panel. Sign-in does not use these: it
-    # answers with a token instead, so the form can pick the wording itself.
-    TOTP_INVALID = 'That verification code is not valid. Codes change every 30 seconds.'
-    TOTP_NOT_ENABLED = 'Two-factor authentication is not set up for this account.'
+    OAUTH_LOGIN_FAILED = 'Sign-in with your identity provider failed. Please contact your administrator for assistance.'
     INVALID_EMAIL_FORMAT = "The email format you entered is invalid. Please double-check and make sure you're using a valid email address (e.g., yourname@example.com)."
     INCORRECT_PASSWORD = 'The password provided is incorrect. Please check for typos and try again.'
     INVALID_TRUSTED_HEADER = (
@@ -86,7 +83,6 @@ class ERROR_MESSAGES(str, Enum):
 
     MALICIOUS = 'Unusual activities detected, please try again in a few minutes.'
 
-    PANDOC_NOT_INSTALLED = 'Pandoc is not installed on the server. Please contact your administrator for assistance.'
     INCORRECT_FORMAT = lambda err='': f'Invalid format. Please use the correct format{err}'
     RATE_LIMIT_EXCEEDED = 'API rate limit exceeded'
 
@@ -101,6 +97,8 @@ class ERROR_MESSAGES(str, Enum):
     DB_NOT_SQLITE = 'This feature is only available with SQLite databases.'
 
     INVALID_URL = 'The URL you provided is invalid. Please double-check and try again.'
+
+    COMPRESSED_RESPONSE = 'The server answered with a compressed response, which is not accepted.'
 
     WEB_SEARCH_ERROR = 'Something went wrong while searching the web.'
 
@@ -128,6 +126,7 @@ class ERROR_MESSAGES(str, Enum):
 
     FEATURE_DISABLED = lambda name='': f'{name} is disabled'
     INPUT_TOO_LONG = lambda size='': f'Input prompt exceeds maximum length of {size}'
+    MODEL_CONNECTION_CLOSED = 'The connection to the model closed before the reply finished.'
     # LICENSE covers this Open WebUI error identifier.
     # Do not alter, remove, obscure, or replace it except as LICENSE permits:
     # https://docs.openwebui.com/license.

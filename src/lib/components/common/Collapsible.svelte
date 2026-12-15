@@ -1,6 +1,9 @@
 <script lang="ts">
+	import { decode } from 'html-entities';
+	import { v4 as uuidv4 } from 'uuid';
+
 	import { getContext } from 'svelte';
-	const i18n = getContext('i18n');
+	const i18n = getContext<typeof import('$lib/i18n').default>('i18n');
 
 	import dayjs from '$lib/dayjs';
 	import duration from 'dayjs/plugin/duration';
@@ -9,34 +12,20 @@
 	dayjs.extend(duration);
 	dayjs.extend(relativeTime);
 
-	// Preload dayjs locale once from current i18n languages
-	$: {
-		const locales = $i18n?.languages;
-		if (locales && Array.isArray(locales)) {
-			for (const locale of locales) {
-				try {
-					dayjs.locale(locale);
-					break;
-				} catch {}
-			}
-		}
-	}
-
 	import { slide } from 'svelte/transition';
 	import { quintOut } from 'svelte/easing';
 
 	import ChevronUp from '../icons/ChevronUp.svelte';
 	import ChevronDown from '../icons/ChevronDown.svelte';
-	import Spinner from './Spinner.svelte';
 
 	export let open = false;
 
 	export let className = '';
 	export let buttonClassName =
-		'w-fit py-1 text-[0.9375rem] text-gray-500 hover:text-gray-700 dark:hover:text-gray-300 transition';
+		'w-fit py-1 text-[0.9375rem] text-base-500 hover:text-base-700 dark:hover:text-base-300 transition';
 
 	export let id = '';
-	export let title = null;
+	export let title: string | null = null;
 	export let attributes = null;
 	export let chevronClassName = 'size-3';
 	export let chevronStrokeWidth = '2.75';
@@ -58,6 +47,8 @@
 		open = !open;
 		onChange(open);
 	};
+
+	const collapsibleId = uuidv4();
 </script>
 
 <div {id} class={className}>
@@ -77,12 +68,6 @@
 					: ''}
 			"
 			>
-				{#if attributes?.done && attributes?.done !== 'true' && !messageDone}
-					<div>
-						<Spinner className="size-4" />
-					</div>
-				{/if}
-
 				<div class="">
 					{#if attributes?.type === 'reasoning'}
 						{#if (attributes?.done === 'true' || messageDone) && attributes?.duration}
@@ -94,13 +79,48 @@
 								})}
 							{:else}
 								{$i18n.t('Thought for {{DURATION}}', {
-									DURATION: dayjs.duration(attributes.duration, 'seconds').humanize()
+									DURATION: dayjs
+										.duration(attributes.duration, 'seconds')
+										.locale($i18n.language)
+										.humanize()
 								})}
 							{/if}
 						{:else if attributes?.done === 'true' || messageDone}
 							{$i18n.t('Thought')}
 						{:else}
 							{$i18n.t('Thinking...')}
+						{/if}
+					{:else if attributes?.type === 'steps'}
+						{#if attributes.done !== 'true'}
+							{#if typeof attributes.duration !== 'number' || attributes.duration < 1}
+								{$i18n.t('Working...')}
+							{:else if attributes.duration < 60}
+								{$i18n.t('Working for {{DURATION}} seconds', {
+									DURATION: Math.round(attributes.duration)
+								})}
+							{:else}
+								{$i18n.t('Working for {{DURATION}}', {
+									DURATION: dayjs
+										.duration(attributes.duration, 'seconds')
+										.locale($i18n.language)
+										.humanize()
+								})}
+							{/if}
+						{:else if typeof attributes.duration !== 'number'}
+							{$i18n.t('Worked')}
+						{:else if attributes.duration < 1}
+							{$i18n.t('Worked for less than a second')}
+						{:else if attributes.duration < 60}
+							{$i18n.t('Worked for {{DURATION}} seconds', {
+								DURATION: Math.round(attributes.duration)
+							})}
+						{:else}
+							{$i18n.t('Worked for {{DURATION}}', {
+								DURATION: dayjs
+									.duration(attributes.duration, 'seconds')
+									.locale($i18n.language)
+									.humanize()
+							})}
 						{/if}
 					{:else if attributes?.type === 'code_interpreter'}
 						{#if attributes?.done === 'true' || messageDone}
@@ -136,7 +156,7 @@
 		>
 			<div>
 				<div class="flex items-start justify-between">
-					<slot />
+					<slot {open} />
 
 					{#if chevron}
 						<div class="flex self-start translate-y-1">
@@ -152,7 +172,7 @@
 				{#if grow}
 					{#if open && !hide}
 						<div
-							transition:slide={{ duration: 150, easing: quintOut, axis: 'y' }}
+							transition:slide={{ duration: 300, easing: quintOut, axis: 'y' }}
 							on:click={(e) => {
 								e.stopPropagation();
 							}}
@@ -167,7 +187,7 @@
 
 	{#if !grow}
 		{#if open && !hide}
-			<div transition:slide={{ duration: 150, easing: quintOut, axis: 'y' }}>
+			<div transition:slide={{ duration: 300, easing: quintOut, axis: 'y' }}>
 				<slot name="content" />
 			</div>
 		{/if}

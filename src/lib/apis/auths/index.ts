@@ -309,7 +309,7 @@ export const updateOAuthConfig = async (token: string, body: object) => {
 	return res;
 };
 
-export const userSignIn = async (email: string, password: string, code: string = '') => {
+export const userSignIn = async (email: string, password: string) => {
 	let error = null;
 
 	const res = await fetch(`${WEBUI_API_BASE_URL}/auths/signin`, {
@@ -320,10 +320,7 @@ export const userSignIn = async (email: string, password: string, code: string =
 		credentials: 'include',
 		body: JSON.stringify({
 			email: email,
-			password: password,
-			// Only when there is one. An empty field would be a wrong code
-			// rather than no code, and the server tells those apart.
-			...(code ? { code } : {})
+			password: password
 		})
 	})
 		.then(async (res) => {
@@ -383,12 +380,22 @@ export const userSignUp = async (
 };
 
 export const userSignOut = async () => {
+	const { clearChatViews } = await import('$lib/stores/chatViewStates');
+	clearChatViews();
+	const { clearFolderStates } = await import('$lib/stores/folderStates');
+	clearFolderStates();
+	const token = localStorage.getItem('token');
+	// Revoked-session 401s during sign-out must not show "Session expired".
+	localStorage.removeItem('token');
+	// Stop local access even if the hosted server cannot be reached.
+	await window.tether?.signedOut();
 	let error = null;
 
 	const res = await fetch(`${WEBUI_API_BASE_URL}/auths/signout`, {
 		method: 'POST',
 		headers: {
-			'Content-Type': 'application/json'
+			'Content-Type': 'application/json',
+			...(token ? { Authorization: `Bearer ${token}` } : {})
 		},
 		credentials: 'include'
 	})
@@ -701,16 +708,4 @@ const authRequest = async (token: string, path: string, options: ApiOptions = {}
 	return res;
 };
 
-export const getTotpStatus = async (token: string) => authRequest(token, 'totp');
 
-export const setupTotp = async (token: string, password: string) =>
-	authRequest(token, 'totp/setup', { method: 'POST', body: { password } });
-
-export const confirmTotp = async (token: string, code: string) =>
-	authRequest(token, 'totp/confirm', { method: 'POST', body: { code } });
-
-export const regenerateRecoveryCodes = async (token: string, password: string) =>
-	authRequest(token, 'totp/recovery-codes', { method: 'POST', body: { password } });
-
-export const disableTotp = async (token: string, password: string, code: string) =>
-	authRequest(token, 'totp/disable', { method: 'POST', body: { password, code } });

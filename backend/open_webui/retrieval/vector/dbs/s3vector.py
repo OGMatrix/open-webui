@@ -129,6 +129,18 @@ class S3VectorClient(VectorDBBase):
             log.error(f"Error checking if index '{collection_name}' exists: {e}")
             return False
 
+    def list_collections(self) -> List[str]:
+        names, next_token = [], None
+        while True:
+            request_params = {'vectorBucketName': self.bucket_name}
+            if next_token:
+                request_params['nextToken'] = next_token
+            response = self.client.list_indexes(**request_params)
+            names.extend(index['indexName'] for index in response.get('indexes', []) if index.get('indexName'))
+            next_token = response.get('nextToken')
+            if not next_token:
+                return names
+
     def delete_collection(self, collection_name: str) -> None:
         """
         Delete an entire S3 Vector index/collection.
@@ -139,7 +151,7 @@ class S3VectorClient(VectorDBBase):
             return
 
         try:
-            log.info("Deleting collection '%s'", collection_name)
+            log.debug("Deleting collection '%s'", collection_name)
             self.client.delete_index(vectorBucketName=self.bucket_name, indexName=collection_name)
             log.info("Successfully deleted collection '%s'", collection_name)
         except Exception as e:
@@ -158,7 +170,7 @@ class S3VectorClient(VectorDBBase):
 
         try:
             if not self.has_collection(collection_name):
-                log.info("Index '%s' does not exist. Creating index.", collection_name)
+                log.debug("Index '%s' does not exist. Creating index.", collection_name)
                 self._create_index(
                     index_name=collection_name,
                     dimension=dimension,
@@ -204,11 +216,11 @@ class S3VectorClient(VectorDBBase):
                     indexName=collection_name,
                     vectors=batch,
                 )
-                log.info(
+                log.debug(
                     "Inserted batch %s: %s vectors into index '%s'.", i // batch_size + 1, len(batch), collection_name
                 )
 
-            log.info("Completed insertion of %s vectors into index '%s'.", len(vectors), collection_name)
+            log.debug("Completed insertion of %s vectors into index '%s'.", len(vectors), collection_name)
         except Exception as e:
             log.error(f'Error inserting vectors: {e}')
             raise
@@ -222,11 +234,11 @@ class S3VectorClient(VectorDBBase):
             return
 
         dimension = len(items[0]['vector'])
-        log.info('Upsert dimension: %s', dimension)
+        log.debug('Upsert dimension: %s', dimension)
 
         try:
             if not self.has_collection(collection_name):
-                log.info("Index '%s' does not exist. Creating index for upsert.", collection_name)
+                log.debug("Index '%s' does not exist. Creating index for upsert.", collection_name)
                 self._create_index(
                     index_name=collection_name,
                     dimension=dimension,
@@ -267,7 +279,7 @@ class S3VectorClient(VectorDBBase):
             for i in range(0, len(vectors), batch_size):
                 batch = vectors[i : i + batch_size]
                 if i == 0:  # Log sample info for first batch only
-                    log.info(
+                    log.debug(
                         'Upserting batch 1: %s vectors. First vector sample: key=%s, data_type=%s, data_len=%s',
                         len(batch),
                         batch[0]['key'],
@@ -275,7 +287,7 @@ class S3VectorClient(VectorDBBase):
                         len(batch[0]['data']['float32']),
                     )
                 else:
-                    log.info('Upserting batch %s: %s vectors.', i // batch_size + 1, len(batch))
+                    log.debug('Upserting batch %s: %s vectors.', i // batch_size + 1, len(batch))
 
                 self.client.put_vectors(
                     vectorBucketName=self.bucket_name,
@@ -283,7 +295,7 @@ class S3VectorClient(VectorDBBase):
                     vectors=batch,
                 )
 
-            log.info("Completed upsert of %s vectors into index '%s'.", len(vectors), collection_name)
+            log.debug("Completed upsert of %s vectors into index '%s'.", len(vectors), collection_name)
         except Exception as e:
             log.error(f'Error upserting vectors: {e}')
             raise
@@ -308,7 +320,7 @@ class S3VectorClient(VectorDBBase):
             return None
 
         try:
-            log.info("Searching collection '%s' with %s query vectors, limit=%s", collection_name, len(vectors), limit)
+            log.debug("Searching collection '%s' with %s query vectors, limit=%s", collection_name, len(vectors), limit)
             vector_filter = normalize_filter(filter)
 
             # Initialize result lists
@@ -348,7 +360,7 @@ class S3VectorClient(VectorDBBase):
                 for vector in result_vectors:
                     vector_id = vector.get('key')
                     vector_metadata = vector.get('metadata', {})
-                    vector_distance = vector.get('distance', 0.0)
+                    vector_distance = vector.get('distance', 2.0)
 
                     if vector_filter and not metadata_matches_filter(vector_metadata, vector_filter):
                         continue
@@ -369,7 +381,7 @@ class S3VectorClient(VectorDBBase):
                     query_ids.append(vector_id)
                     query_documents.append(document_text)
                     query_metadatas.append(vector_metadata)
-                    query_distances.append(vector_distance)
+                    query_distances.append((2.0 - vector_distance) / 2.0)
 
                 # Add this query's results to the overall results
                 all_ids.append(query_ids)
@@ -377,7 +389,7 @@ class S3VectorClient(VectorDBBase):
                 all_metadatas.append(query_metadatas)
                 all_distances.append(query_distances)
 
-            log.info('Search completed. Found results for %s queries', len(all_ids))
+            log.debug('Search completed. Found results for %s queries', len(all_ids))
 
             # Return SearchResult format
             return SearchResult(
@@ -417,7 +429,7 @@ class S3VectorClient(VectorDBBase):
             return self.get(collection_name)
 
         try:
-            log.info("Querying collection '%s' with filter: %s", collection_name, filter)
+            log.debug("Querying collection '%s' with filter: %s", collection_name, filter)
 
             # For S3 Vector, we need to use list_vectors and then filter results
             # Since S3 Vector may not support complex server-side filtering,
@@ -452,7 +464,7 @@ class S3VectorClient(VectorDBBase):
                     if limit and len(filtered_ids) >= limit:
                         break
 
-            log.info('Filter applied: %s vectors match out of %s total', len(filtered_ids), len(all_ids))
+            log.debug('Filter applied: %s vectors match out of %s total', len(filtered_ids), len(all_ids))
 
             # Return GetResult format
             if filtered_ids:
@@ -487,7 +499,7 @@ class S3VectorClient(VectorDBBase):
             return GetResult(ids=[[]], documents=[[]], metadatas=[[]])
 
         try:
-            log.info("Retrieving all vectors from collection '%s'", collection_name)
+            log.debug("Retrieving all vectors from collection '%s'", collection_name)
 
             # Initialize result lists
             all_ids = []
@@ -549,7 +561,7 @@ class S3VectorClient(VectorDBBase):
                 if not next_token:
                     break
 
-            log.info("Retrieved %s vectors from collection '%s'", len(all_ids), collection_name)
+            log.debug("Retrieved %s vectors from collection '%s'", len(all_ids), collection_name)
 
             # Return in GetResult format
             # The Open WebUI GetResult expects lists of lists, so we wrap each list
@@ -591,17 +603,19 @@ class S3VectorClient(VectorDBBase):
         try:
             if ids:
                 # Delete by specific vector IDs/keys
-                log.info("Deleting %s vectors by IDs from collection '%s'", len(ids), collection_name)
-                self.client.delete_vectors(
-                    vectorBucketName=self.bucket_name,
-                    indexName=collection_name,
-                    keys=ids,
-                )
+                log.debug("Deleting %s vectors by IDs from collection '%s'", len(ids), collection_name)
+                # S3 Vectors accepts at most 500 keys per delete request.
+                for start in range(0, len(ids), 500):
+                    self.client.delete_vectors(
+                        vectorBucketName=self.bucket_name,
+                        indexName=collection_name,
+                        keys=ids[start : start + 500],
+                    )
                 log.info("Deleted %s vectors from index '%s'", len(ids), collection_name)
 
             elif filter:
                 # Handle filter-based deletion
-                log.info("Deleting vectors by filter from collection '%s': %s", collection_name, filter)
+                log.debug("Deleting vectors by filter from collection '%s': %s", collection_name, filter)
 
                 # If this is a knowledge collection and we have a file_id filter,
                 # also clean up the corresponding file-specific collection
@@ -609,7 +623,7 @@ class S3VectorClient(VectorDBBase):
                     file_id = filter['file_id']
                     file_collection_name = f'file-{file_id}'
                     if self.has_collection(file_collection_name):
-                        log.info(
+                        log.debug(
                             "Found related file-specific collection '%s', deleting it to prevent duplicates",
                             file_collection_name,
                         )
@@ -620,14 +634,10 @@ class S3VectorClient(VectorDBBase):
                 query_result = self.query(collection_name, filter)
                 if query_result and query_result.ids and query_result.ids[0]:
                     matching_ids = query_result.ids[0]
-                    log.info('Found %s vectors matching filter, deleting them', len(matching_ids))
+                    log.debug('Found %s vectors matching filter, deleting them', len(matching_ids))
 
                     # Delete the matching vectors by ID
-                    self.client.delete_vectors(
-                        vectorBucketName=self.bucket_name,
-                        indexName=collection_name,
-                        keys=matching_ids,
-                    )
+                    self.delete(collection_name, ids=matching_ids)
                     log.info("Deleted %s vectors from index '%s' using filter", len(matching_ids), collection_name)
                 else:
                     log.warning('No vectors found matching the filter criteria')

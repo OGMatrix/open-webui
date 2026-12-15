@@ -1,11 +1,16 @@
+import asyncio
 import logging
 import time
+from functools import lru_cache
 from string import punctuation
 from typing import Any, Optional
 from urllib.parse import quote
 
 import jwt
+from fastapi import Request
 from open_webui.env import (
+    ENABLE_FORWARD_USER_INFO_HEADERS,
+    FORWARD_SESSION_INFO_HEADER_CHAT_ID,
     FORWARD_USER_INFO_HEADER_AUTH_TYPE,
     FORWARD_USER_INFO_HEADER_JWT,
     FORWARD_USER_INFO_HEADER_JWT_EXPIRES_SECONDS,
@@ -16,6 +21,9 @@ from open_webui.env import (
     FORWARD_USER_INFO_HEADER_USER_ROLE,
 )
 from open_webui.models.groups import Groups
+from open_webui.utils.aws import AWS_SIGV4
+from open_webui.utils.chat_variables import render_user_variables
+from open_webui.utils.oauth import get_system_oauth_token
 
 log = logging.getLogger(__name__)
 
@@ -98,7 +106,7 @@ async def get_user_groups_for_custom_headers(
         return None
 
     try:
-        return await Groups.get_groups_by_member_id(user.id)
+        return await Groups.get_groups_by_member_id(user.id, include_inherited=True)
     except Exception:
         log.exception('Failed to resolve user groups for custom headers')
         return None
@@ -127,6 +135,8 @@ def parse_custom_headers(
     if not user_agent:
         user_agent = metadata.get('user_agent', '') or ''
 
+    client_ip = getattr(getattr(request, 'client', None), 'host', None) or metadata.get('client_ip', '') or ''
+
     # Extract user_message info for tree mapping
     user_message = metadata.get('user_message') or {}
     user_message_id = metadata.get('user_message_id', '') or (user_message.get('id', '') if user_message else '')
@@ -141,6 +151,7 @@ def parse_custom_headers(
         '{{FILE_NAME}}': metadata.get('file_name', '') or '',
         '{{FILE_CONTENT_TYPE}}': metadata.get('file_content_type', '') or '',
         '{{TASK}}': metadata.get('task', '') or '',
+        '{{MODEL_ID}}': metadata.get('model_id', '') or '',
         '{{USER_ID}}': (user.id if user else '') or '',
         '{{USER_NAME}}': (user.name.strip() if user else '') or '',
         '{{USER_EMAIL}}': (user.email.strip() if user else '') or '',
@@ -148,6 +159,8 @@ def parse_custom_headers(
         '{{USER_GROUPS}}': ','.join(group.name.strip() for group in user_groups) if user_groups else '',
         '{{USER_GROUP_IDS}}': ','.join(group.id for group in user_groups) if user_groups else '',
         '{{USER_AGENT}}': user_agent,
+        '{{USER_IP}}': client_ip,
+        '{{X_FORWARDED_FOR}}': client_ip,
         '{{AUTH_TYPE}}': getattr(getattr(request, 'state', None), 'auth_type', None) or '',
     }
 
@@ -155,9 +168,92 @@ def parse_custom_headers(
     for key, value in custom_headers.items():
         if not isinstance(value, str):
             value = str(value)
+        value = render_user_variables(value, getattr(user, 'variables', {}) if user else {})
         for token, val in template_vars.items():
             value = value.replace(token, val)
         # Encode Unicode and controls after substitution; preserve ASCII header syntax and existing escapes.
         parsed_headers[key] = quote(value, safe=punctuation + ' \t')
 
     return parsed_headers
+
+
+async def get_headers_and_cookies(
+    request: Request,
+    url,
+    key=None,
+    config=None,
+    metadata: dict | None = None,
+    user=None,
+):
+    config = config or {}
+    cookies = getattr(request, 'cookies', {}) if config.get('forward_cookies', False) else {}
+    headers = {
+        'Content-Type': 'application/json',
+        **(
+            {
+                # LICENSE covers this Open WebUI upstream metadata identifier.
+                # Do not alter, remove, obscure, or replace it except as LICENSE permits:
+                # https://docs.openwebui.com/license.
+                'HTTP-Referer': 'https://openwebui.com/',
+                'X-Title': 'Open WebUI',
+            }
+            if 'openrouter.ai' in url
+            else {}
+        ),
+    }
+
+    if ENABLE_FORWARD_USER_INFO_HEADERS and user:
+        headers = include_user_info_headers(headers, user, request=request)
+        if metadata and metadata.get('chat_id'):
+            headers[FORWARD_SESSION_INFO_HEADER_CHAT_ID] = metadata.get('chat_id')
+
+    token = None
+    auth_type = config.get('auth_type')
+
+    if auth_type == 'bearer' or auth_type is None:
+        # Default to bearer if not specified
+        token = key
+    elif auth_type == 'none':
+        token = None
+    elif auth_type == 'session':
+        token = request.state.token.credentials
+    elif auth_type == 'system_oauth':
+        oauth_token = await get_system_oauth_token(request, user) if user else None
+        if oauth_token:
+            token = f'{oauth_token.get("access_token", "")}'
+
+    elif auth_type in ('azure_ad', 'microsoft_entra_id'):
+        token = await asyncio.to_thread(get_microsoft_entra_id_access_token)
+
+    elif auth_type == 'aws_sigv4':
+        headers['Authorization'] = AWS_SIGV4
+
+    if token:
+        headers['Authorization'] = f'Bearer {token}'
+
+    if config.get('headers') and isinstance(config.get('headers'), dict):
+        custom_headers = await get_custom_headers(config.get('headers'), user, metadata, request=request)
+        headers.update(custom_headers)
+
+    return headers, cookies
+
+
+@lru_cache(maxsize=1)
+def get_microsoft_entra_id_token_provider():
+    from azure.identity import DefaultAzureCredential, get_bearer_token_provider
+
+    # Reused so the token is cached until it nears expiry.
+    return get_bearer_token_provider(DefaultAzureCredential(), 'https://cognitiveservices.azure.com/.default')
+
+
+def get_microsoft_entra_id_access_token():
+    """
+    Get Microsoft Entra ID access token using DefaultAzureCredential for Azure OpenAI.
+    Returns the token string or None if authentication fails.
+    """
+    try:
+        token_provider = get_microsoft_entra_id_token_provider()
+        return token_provider()
+    except Exception as e:
+        log.error(f'Error getting Microsoft Entra ID access token: {e}')
+        return None

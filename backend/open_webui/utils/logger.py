@@ -12,6 +12,7 @@ from open_webui.env import (
     AUDIT_LOGS_FILE_PATH,
     AUDIT_UVICORN_LOGGER_NAMES,
     ENABLE_AUDIT_LOGS_FILE,
+    ENABLE_AUDIT_LOGS_FILE_STARTUP_CHECK,
     ENABLE_AUDIT_STDOUT,
     ENABLE_OTEL,
     ENABLE_OTEL_LOGS,
@@ -156,6 +157,8 @@ def file_format(record: 'Record'):
         'response_status_code': record['extra'].get('response_status_code', 0),
         'source_ip': record['extra'].get('source_ip', ''),
         'user_agent': record['extra'].get('user_agent', ''),
+        'model_id': record['extra'].get('model_id', ''),
+        'usage': record['extra'].get('usage'),
         'request_object': record['extra'].get('request_object', b''),
         'response_object': record['extra'].get('response_object', b''),
         'extra': record['extra'].get('extra', {}),
@@ -207,6 +210,8 @@ def start_logger():
             )
         except Exception as e:
             logger.error(f'Failed to initialize audit log file handler: {str(e)}')
+            if ENABLE_AUDIT_LOGS_FILE_STARTUP_CHECK:
+                raise
 
     logging.basicConfig(handlers=[InterceptHandler()], level=GLOBAL_LOG_LEVEL, force=True)
 
