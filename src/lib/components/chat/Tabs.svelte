@@ -137,6 +137,7 @@
 	import Knowledge from './Tabs/Knowledge.svelte';
 	import ChatTab from './Tabs/ChatTab.svelte';
 	import PyodideFileNav from './PyodideFileNav.svelte';
+	import McpFileTree from './McpFileTree.svelte';
 	import ConfirmDialog from '../common/ConfirmDialog.svelte';
 	let stopTerminalChoice: ((stop: boolean) => void) | null = null;
 	import SplitPanel from '../icons/SplitPanel.svelte';
@@ -147,6 +148,7 @@
 		isTemporaryChatId
 	} from '$lib/utils/chatId';
 	import { getChatView } from '$lib/apis/chats/view';
+	import { getMCPFilesystemServers, type MCPFilesystemServer } from '$lib/apis/tools';
 
 	const i18n = getContext<any>('i18n');
 	const appLayout = getContext<AppLayoutContext | undefined>('appLayout');
@@ -1708,8 +1710,37 @@
 		$selectedMachineId &&
 		selectedSystemMachineAvailable
 	);
+	/**
+	 * The filesystem MCP servers this user can browse.
+	 *
+	 * Asked for here rather than inside the tree, because the tab that holds the
+	 * tree is only drawn when there is something to put in it -- and the tree
+	 * lives inside that tab, so it cannot be what answers the question.
+	 *
+	 * Asked only once the panel is opened. Finding out means dialling every
+	 * connected MCP server, which is not work to do for someone who never looks.
+	 */
+	let mcpServers: MCPFilesystemServer[] = [];
+	let mcpProbed = false;
+
+	$: mcpFilesAvailable = mcpServers.length > 0;
+
+	$: if (panelVisible && !mcpProbed) {
+		mcpProbed = true;
+		getMCPFilesystemServers(localStorage.token)
+			.then((servers) => {
+				mcpServers = servers ?? [];
+			})
+			.catch(() => {
+				// A server that cannot be reached simply offers no tree; the panel
+				// carries on with whatever else it has.
+				mcpServers = [];
+			});
+	}
+
 	$: showFilesTab =
 		supportsMachineFiles ||
+		mcpFilesAvailable ||
 		(codeInterpreterEnabled && $config?.code?.interpreter_engine !== 'jupyter');
 	$: showCommentsTab = !!(
 		$config?.features?.enable_comments &&
@@ -2770,6 +2801,8 @@
 							/>
 						{/if}
 					</div>
+				{:else if tab.kind === 'files' && mcpFilesAvailable}
+					<McpFileTree servers={mcpServers} />
 				{:else if tab.kind === 'files' && codeInterpreterEnabled}
 					<PyodideFileNav overlay={isDragging} />
 				{/if}
