@@ -10,7 +10,7 @@
 </script>
 
 <div
-	class="group/setting-row has-[button[id$=-control]:enabled]:[&_label]:cursor-pointer has-[button[id$=-control]:disabled]:[&_label]:cursor-not-allowed flex min-h-7 items-center justify-between gap-2.5 {className}"
+	class="group/setting-row -mx-2 has-[button[id$=-control]:enabled]:[&_label]:cursor-pointer has-[button[id$=-control]:disabled]:[&_label]:cursor-not-allowed flex min-h-7 items-center justify-between gap-2.5 rounded-lg px-2 py-1 transition-colors hover:bg-gray-50 dark:hover:bg-white/[0.03] {className}"
 >
 	<label
 		id={labelId}
@@ -20,13 +20,13 @@
 		<slot name="label">{label}</slot>
 	</label>
 
-	<div class="min-w-0">
+	<div class="min-w-0 max-w-full shrink-0">
 		<slot {labelId} />
 	</div>
 </div>
 
 {#if description}
-	<p class="-mt-0.5 text-[0.6875rem] text-base-500 dark:text-base-400">
+	<p class="-mt-0.5 mb-1 text-[0.6875rem] text-base-500 dark:text-base-400">
 		{description}
 	</p>
 {/if}

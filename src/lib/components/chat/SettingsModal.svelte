@@ -616,6 +616,78 @@
 		await config.set(await getBackendConfig());
 	};
 
+	let settingsPane: HTMLElement | null = null;
+	let highlightTimeout: ReturnType<typeof setTimeout> | null = null;
+	let searchDebounceTimeout: ReturnType<typeof setTimeout> | null = null;
+
+	const clearSearchMarks = () => {
+		settingsPane?.querySelectorAll('.settings-hit').forEach((node) => {
+			node.classList.remove('settings-hit');
+		});
+		if (highlightTimeout) {
+			clearTimeout(highlightTimeout);
+			highlightTimeout = null;
+		}
+	};
+
+	/**
+	 * Scrolls the first match in the open section into view and marks it.
+	 *
+	 * Filtering the section list only gets the reader to a page that can run to
+	 * dozens of controls; the search term itself is what they were looking for, so
+	 * this finds it in the rendered panel. Reading the DOM rather than a registry
+	 * of settings is deliberate: the sections do not share a row component, so any
+	 * registry would silently cover only some of them.
+	 */
+	const highlightSearchMatch = async () => {
+		if (!browser) return;
+		await tick();
+
+		clearSearchMarks();
+
+		const query = search.trim().toLowerCase();
+		if (!query || !settingsPane) return;
+
+		const walker = document.createTreeWalker(settingsPane, NodeFilter.SHOW_TEXT);
+		let node: Node | null;
+		while ((node = walker.nextNode())) {
+			if (!(node.textContent ?? '').toLowerCase().includes(query)) continue;
+
+			// The label alone is not the setting; the row that carries it is.
+			let row = node.parentElement;
+			while (row && row !== settingsPane && (row.offsetHeight ?? 0) < 16) {
+				row = row.parentElement;
+			}
+			if (!row || row === settingsPane) return;
+
+			row.classList.add('settings-hit');
+			row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+			highlightTimeout = setTimeout(() => {
+				row?.classList.remove('settings-hit');
+				highlightTimeout = null;
+			}, 2400);
+			return;
+		}
+	};
+
+	// The debounce lives in the helper, not in the reactive block below: a block
+	// that reads and writes the same variable re-runs on its own write.
+	const scheduleSearchHighlight = () => {
+		if (searchDebounceTimeout) {
+			clearTimeout(searchDebounceTimeout);
+		}
+		searchDebounceTimeout = setTimeout(() => {
+			searchDebounceTimeout = null;
+			void highlightSearchMatch();
+		}, 100);
+	};
+
+	$: if (search) {
+		scheduleSearchHighlight();
+	} else {
+		clearSearchMarks();
+	}
+
 	// Shares its width with the main sidebar, so it uses the main sidebar's bounds and storage.
 	const MIN_SIDEBAR_WIDTH = 220;
 	const MAX_SIDEBAR_WIDTH = 480;
@@ -1133,6 +1205,7 @@
 				? ''
 				: chatWidthClass}"
 			id={isAdminTab(selectedTab) ? adminTabPanelId(selectedTab) : undefined}
+			bind:this={settingsPane}
 		>
 			{#if selectedTab === 'general'}
 				{#await import('./Settings/General.svelte') then { default: General }}
@@ -1337,4 +1410,24 @@
 		</div>
 	</div>
 </Modal>
+
+<style>
+	/* A found setting is marked rather than merely scrolled to, because on a page
+	   of thirty controls "it is somewhere here" is not an answer. */
+	:global(.settings-hit) {
+		border-radius: 0.5rem;
+		box-shadow: 0 0 0 2px rgb(120 120 120 / 0.35);
+		animation: settings-hit-fade 2.4s ease-out forwards;
+	}
+
+	@keyframes settings-hit-fade {
+		0%,
+		70% {
+			box-shadow: 0 0 0 2px rgb(120 120 120 / 0.35);
+		}
+		100% {
+			box-shadow: 0 0 0 2px rgb(120 120 120 / 0);
+		}
+	}
+</style>
 

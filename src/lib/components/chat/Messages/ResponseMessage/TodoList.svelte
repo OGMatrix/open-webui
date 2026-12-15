@@ -8,6 +8,9 @@
 	const i18n = getContext('i18n');
 
 	export let todos: Array<{ id: string; content: string; status: string }> = [];
+	/** The card around the list; a host that brings its own frame passes an empty one. */
+	export let className =
+		'my-2 rounded-2xl border border-base-50 dark:border-base-850 bg-base-0 dark:bg-base-900';
 
 	let collapsed = false;
 
@@ -17,10 +20,7 @@
 </script>
 
 {#if todos.length > 0 && hasActive}
-	<div
-		class="my-2 rounded-2xl border border-base-50 dark:border-base-850 bg-base-0 dark:bg-base-900"
-		transition:slide={{ duration: 200 }}
-	>
+	<div class={className} transition:slide={{ duration: 200 }}>
 		<!-- Header -->
 		<div class="flex items-center justify-between px-3.5 py-2">
 			<div class="flex items-center gap-1.5 text-xs text-base-600 dark:text-base-400">

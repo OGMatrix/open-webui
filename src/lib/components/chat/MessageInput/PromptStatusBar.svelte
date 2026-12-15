@@ -81,7 +81,7 @@
 				<!-- TodoList brings its own header and collapse; a second one here
 					 would be two controls competing for the same job. -->
 				<div class="max-h-[30vh] overflow-y-auto">
-					<TodoList {todos} />
+					<TodoList {todos} className="" />
 				</div>
 			{/if}
 		</div>

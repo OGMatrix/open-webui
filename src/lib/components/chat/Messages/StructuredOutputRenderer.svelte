@@ -97,9 +97,7 @@
 	// look like before that.
 	$: displayItems =
 		items ??
-		($settings?.collapseIntermediateSteps
-			? foldOutputSteps(baseDisplayItems)
-			: baseDisplayItems);
+		($settings?.collapseIntermediateSteps ? foldOutputSteps(baseDisplayItems) : baseDisplayItems);
 
 	// Ticks the "Working for" row while a folded reply streams.
 	let now = Date.now() / 1000;
@@ -224,7 +222,7 @@
 							messageDone={done}
 							{compactPreview}
 							allowEmbeds={false}
-							resolvable={!!chatId && !!messageId && save}
+							resolvable={!!chatId && !!messageId && (save || allowToolApproval)}
 							{resolvingCallId}
 							onResolve={resolveToolCall}
 						>
@@ -243,7 +241,7 @@
 										{preview}
 										{compactPreview}
 										{editCodeBlock}
-										resolvable={!!chatId && !!messageId && save}
+										resolvable={!!chatId && !!messageId && (save || allowToolApproval)}
 										resolving={resolvingCallId === detailToken.attributes?.id}
 										onResolve={(approved) =>
 											resolveToolCall(detailToken.attributes?.id ?? '', approved)}
@@ -265,7 +263,7 @@
 							{preview}
 							{compactPreview}
 							{editCodeBlock}
-							resolvable={!!chatId && !!messageId && save}
+							resolvable={!!chatId && !!messageId && (save || allowToolApproval)}
 							resolving={resolvingCallId === part.item.attributes?.id}
 							onResolve={(approved) => resolveToolCall(part.item.attributes?.id ?? '', approved)}
 							{onToolCallResolved}
@@ -340,7 +338,7 @@
 			{preview}
 			{compactPreview}
 			{editCodeBlock}
-			resolvable={!!chatId && !!messageId && save}
+			resolvable={!!chatId && !!messageId && (save || allowToolApproval)}
 			resolving={resolvingCallId === detailToken.attributes?.id}
 			onResolve={(approved) => resolveToolCall(detailToken.attributes?.id ?? '', approved)}
 			{onToolCallResolved}

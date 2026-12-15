@@ -59,6 +59,8 @@
 	export let showDirectory = true;
 	/** Replaces the icon button that opens the menu; receives the selected ID and its label. */
 	export let trigger: import('svelte').Snippet<[string | null, string]> | undefined = undefined;
+	/** The machine's name gives way to the icon when the chip row is down to icons; the tooltip still says it. */
+	export let compact = false;
 
 	// Connections the user may create machines on; a machine on one of them is theirs to manage.
 	let writable: { id: string; name: string }[] = [];
@@ -403,7 +405,7 @@
 					{/if}
 
 					{#if $selectedMachineId && selectedLabel}
-						<span data-input-label class="truncate text-[0.8125rem] max-w-[9.375rem]"
+						<span data-input-label class="truncate text-[0.8125rem] max-w-[9.375rem] {compact ? 'hidden' : 'inline'}"
 							>{selectedLabel}</span
 						>
 					{/if}
@@ -423,7 +425,7 @@
 							{/if}
 
 							{#if $selectedMachineId && selectedLabel}
-								<span data-input-label class="truncate text-[0.8125rem] max-w-[9.375rem]"
+								<span data-input-label class="truncate text-[0.8125rem] max-w-[9.375rem] {compact ? 'hidden' : 'inline'}"
 									>{selectedLabel}</span
 								>
 							{/if}

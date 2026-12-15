@@ -149,7 +149,7 @@
 		>
 			<Tooltip content={$i18n.t('Zoom out')}>
 				<button
-					class="rounded-lg bg-white/90 p-1.5 text-gray-600 shadow-sm ring-1 ring-gray-100 backdrop-blur-sm transition hover:text-gray-900 dark:bg-gray-850/90 dark:text-gray-300 dark:ring-gray-800 dark:hover:text-white"
+					class="rounded-lg bg-base-0/90 p-1.5 text-base-600 shadow-sm ring-1 ring-base-100 backdrop-blur-sm transition hover:text-base-900 dark:bg-base-850/90 dark:text-base-300 dark:ring-base-800 dark:hover:text-base-0"
 					aria-label={$i18n.t('Zoom out')}
 					on:click={() => panzoomRef?.zoomOut()}
 				>
@@ -158,7 +158,7 @@
 			</Tooltip>
 			<Tooltip content={$i18n.t('Zoom in')}>
 				<button
-					class="rounded-lg bg-white/90 p-1.5 text-gray-600 shadow-sm ring-1 ring-gray-100 backdrop-blur-sm transition hover:text-gray-900 dark:bg-gray-850/90 dark:text-gray-300 dark:ring-gray-800 dark:hover:text-white"
+					class="rounded-lg bg-base-0/90 p-1.5 text-base-600 shadow-sm ring-1 ring-base-100 backdrop-blur-sm transition hover:text-base-900 dark:bg-base-850/90 dark:text-base-300 dark:ring-base-800 dark:hover:text-base-0"
 					aria-label={$i18n.t('Zoom in')}
 					on:click={() => panzoomRef?.zoomIn()}
 				>
@@ -167,7 +167,7 @@
 			</Tooltip>
 			<Tooltip content={$i18n.t('Reset view')}>
 				<button
-					class="rounded-lg bg-white/90 p-1.5 text-gray-600 shadow-sm ring-1 ring-gray-100 backdrop-blur-sm transition hover:text-gray-900 dark:bg-gray-850/90 dark:text-gray-300 dark:ring-gray-800 dark:hover:text-white"
+					class="rounded-lg bg-base-0/90 p-1.5 text-base-600 shadow-sm ring-1 ring-base-100 backdrop-blur-sm transition hover:text-base-900 dark:bg-base-850/90 dark:text-base-300 dark:ring-base-800 dark:hover:text-base-0"
 					aria-label={$i18n.t('Reset view')}
 					on:click={() => resetPanZoomViewport()}
 				>
@@ -176,7 +176,7 @@
 			</Tooltip>
 			<Tooltip content={$i18n.t(isFullscreen ? 'Exit fullscreen' : 'Fullscreen')}>
 				<button
-					class="rounded-lg bg-white/90 p-1.5 text-gray-600 shadow-sm ring-1 ring-gray-100 backdrop-blur-sm transition hover:text-gray-900 dark:bg-gray-850/90 dark:text-gray-300 dark:ring-gray-800 dark:hover:text-white"
+					class="rounded-lg bg-base-0/90 p-1.5 text-base-600 shadow-sm ring-1 ring-base-100 backdrop-blur-sm transition hover:text-base-900 dark:bg-base-850/90 dark:text-base-300 dark:ring-base-800 dark:hover:text-base-0"
 					aria-label={$i18n.t(isFullscreen ? 'Exit fullscreen' : 'Fullscreen')}
 					on:click={() => toggleFullscreen()}
 				>
@@ -185,7 +185,7 @@
 			</Tooltip>
 			<Tooltip content={$i18n.t('Download as SVG')}>
 				<button
-					class="rounded-lg bg-white/90 p-1.5 text-gray-600 shadow-sm ring-1 ring-gray-100 backdrop-blur-sm transition hover:text-gray-900 dark:bg-gray-850/90 dark:text-gray-300 dark:ring-gray-800 dark:hover:text-white"
+					class="rounded-lg bg-base-0/90 p-1.5 text-base-600 shadow-sm ring-1 ring-base-100 backdrop-blur-sm transition hover:text-base-900 dark:bg-base-850/90 dark:text-base-300 dark:ring-base-800 dark:hover:text-base-0"
 					aria-label={$i18n.t('Download as SVG')}
 					on:click={() => downloadAsSVG()}
 				>
@@ -194,7 +194,7 @@
 			</Tooltip>
 			<Tooltip content={$i18n.t('Download as PNG')}>
 				<button
-					class="rounded-lg bg-white/90 p-1.5 text-gray-600 shadow-sm ring-1 ring-gray-100 backdrop-blur-sm transition hover:text-gray-900 dark:bg-gray-850/90 dark:text-gray-300 dark:ring-gray-800 dark:hover:text-white"
+					class="rounded-lg bg-base-0/90 p-1.5 text-base-600 shadow-sm ring-1 ring-base-100 backdrop-blur-sm transition hover:text-base-900 dark:bg-base-850/90 dark:text-base-300 dark:ring-base-800 dark:hover:text-base-0"
 					aria-label={$i18n.t('Download as PNG')}
 					on:click={() => downloadAsPNG()}
 				>
@@ -203,7 +203,7 @@
 			</Tooltip>
 			<Tooltip content={$i18n.t('Copy source')}>
 				<button
-					class="rounded-lg bg-white/90 p-1.5 text-gray-600 shadow-sm ring-1 ring-gray-100 backdrop-blur-sm transition hover:text-gray-900 dark:bg-gray-850/90 dark:text-gray-300 dark:ring-gray-800 dark:hover:text-white"
+					class="rounded-lg bg-base-0/90 p-1.5 text-base-600 shadow-sm ring-1 ring-base-100 backdrop-blur-sm transition hover:text-base-900 dark:bg-base-850/90 dark:text-base-300 dark:ring-base-800 dark:hover:text-base-0"
 					aria-label={$i18n.t('Copy source')}
 					on:click={() => {
 						copyToClipboard(content);

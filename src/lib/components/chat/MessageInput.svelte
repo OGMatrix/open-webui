@@ -3625,6 +3625,7 @@
 											{#if showMachineSelector}
 												<div data-machine-controls class="flex items-center gap-1.5 shrink-0">
 													<MachineMenu
+														compact={compactChips}
 														{selectedMachineId}
 														modelId={selectedModels[0] ?? null}
 														bind:show={showMachineMenu}
