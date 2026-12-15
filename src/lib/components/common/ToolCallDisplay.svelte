@@ -407,31 +407,48 @@
 					aria-hidden="true"
 				></span>
 
-				<!-- Label -->
-				<div class="line-clamp-1 min-w-0 flex-1">
-					<!-- Short label (below md) -->
-					<span class="text-black @md:hidden dark:text-white">{attributes.name}</span>
-					<!-- Full label (md and above) -->
-					<span class="hidden @md:inline font-normal">
-						{#if isRejected}
-							{$i18n.t('Denied {{NAME}}', { NAME: attributes.name })}
-						{:else if needsInput}
-							{$i18n.t('Input needed')}
-						{:else if needsApproval}
-							{$i18n.t('Allow {{NAME}}?', { NAME: attributes.name })}
-						{:else}
-							<!--
-								The name, and what it was asked. The state is already in the
-								icon to the left; saying it again in words spent the room
-								this needed, and "View Result from search_web" never said
-								which search.
-							-->
-							<span class="text-black dark:text-white">{attributes.name}</span>
-							{#if summary}
-								<span class="text-gray-400 dark:text-gray-500">· {summary}</span>
+				<!-- Label, with an edit's line counts right after it -->
+				<div class="flex-1 min-w-0 flex items-baseline gap-1.5">
+					<div class="line-clamp-1 min-w-0">
+						<!-- Short label (below md) -->
+						<span
+							class="text-black @md:hidden dark:text-white"
+							title={displayLabel ? attributes.name : undefined}>{displayLabel || toolName}</span
+						>
+						<!-- Full label (md and above) -->
+						<span class="hidden @md:inline font-normal" title={displayLabel ? attributes.name : undefined}>
+							{#if isRejected}
+								{$i18n.t('Denied {{NAME}}', { NAME: toolName })}
+							{:else if needsInput}
+								{$i18n.t('Input needed')}
+							{:else if needsApproval}
+								{$i18n.t('Allow {{NAME}}?', { NAME: toolName })}
+							{:else if displayLabel}
+								{displayLabel}
+							{:else}
+								<!--
+									The name, and what it was asked. The state is already in the
+									icon to the left; saying it again in words spent the room
+									this needed, and "View Result from search_web" never said
+									which search.
+								-->
+								<span class="text-black dark:text-white">{toolName}</span>
+								{#if summary}
+									<span class="text-gray-400 dark:text-gray-500">· {summary}</span>
+								{/if}
 							{/if}
-						{/if}
-					</span>
+						</span>
+					</div>
+					{#if editStats && !isRejected && (editStats.additions || editStats.deletions)}
+						<span class="shrink-0 flex gap-1 text-xs font-mono tabular-nums">
+							{#if editStats.additions}<span class="text-green-600 dark:text-green-400"
+									>+{editStats.additions}</span
+								>{/if}
+							{#if editStats.deletions}<span class="text-red-500 dark:text-red-400"
+									>−{editStats.deletions}</span
+								>{/if}
+						</span>
+					{/if}
 				</div>
 
 				{#if needsApproval && !isAskUser}
