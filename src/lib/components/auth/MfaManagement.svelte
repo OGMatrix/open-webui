@@ -1,7 +1,7 @@
 <script context="module" lang="ts">
 	import type { MfaChallenge } from '$lib/apis/auths/mfa';
 	export type MfaManagementFlow =
-		| { challenge: MfaChallenge }
+		| { challenge: MfaChallenge; keepSession?: boolean; done?: () => void }
 		| { code: string; recovery: boolean; token: string };
 </script>
 
@@ -33,6 +33,15 @@
 		else onClose();
 	};
 
+	// Voluntary enrollment confirms against a signed-in session: the response
+	// carries a fresh token (enrollment revoked the old one), so keep the user
+	// signed in with it and let the caller refresh what it showed.
+	const completeSession = (result: any) => {
+		if (result?.token) localStorage.setItem('token', result.token);
+		if ('done' in flow) flow.done?.();
+		onClose();
+	};
+
 	onMount(async () => {
 		if ('challenge' in flow) return;
 		try {
@@ -56,7 +65,11 @@
 <main id="main-content" class="flex min-h-screen items-center justify-center px-5 py-10">
 	<div class="w-full max-w-sm">
 		{#if 'challenge' in flow}
-			<MfaChallengeForm challenge={flow.challenge} onComplete={signIn} onCancel={cancel} />
+			<MfaChallengeForm
+				challenge={flow.challenge}
+				onComplete={flow.keepSession ? completeSession : signIn}
+				onCancel={cancel}
+			/>
 		{:else if codes.length}
 			<MfaRecoveryCodes {codes} onContinue={signIn} />
 		{:else if error}

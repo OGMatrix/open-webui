@@ -2719,6 +2719,9 @@ ENABLE_API_KEYS = os.getenv('ENABLE_API_KEYS', 'False').lower() == 'true'
 ENABLE_MFA = os.getenv('ENABLE_MFA', 'False').lower() == 'true'
 MFA_ALLOW_OAUTH_BYPASS = os.getenv('MFA_ALLOW_OAUTH_BYPASS', 'False').lower() == 'true'
 MFA_ALLOW_TRUSTED_HEADER_BYPASS = os.getenv('MFA_ALLOW_TRUSTED_HEADER_BYPASS', 'False').lower() == 'true'
+# Voluntary two-factor: anyone may add an authenticator themselves while enforcement
+# is off, and enrolled accounts are asked for a code at sign-in.
+MFA_ALLOW_SELF_SERVICE = os.getenv('MFA_ALLOW_SELF_SERVICE', 'True').lower() == 'true'
 
 ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS = (
     os.getenv(
@@ -3542,6 +3545,7 @@ DEFAULT_CONFIG = {
     'auth.mfa.enable': ENABLE_MFA,
     'auth.mfa.allow_oauth_bypass': MFA_ALLOW_OAUTH_BYPASS,
     'auth.mfa.allow_trusted_header_bypass': MFA_ALLOW_TRUSTED_HEADER_BYPASS,
+    'auth.mfa.allow_self_service': MFA_ALLOW_SELF_SERVICE,
     'oauth.enable': ENABLE_OAUTH,
     'oauth.enable_signup': ENABLE_OAUTH_SIGNUP,
     'oauth.auto_redirect': OAUTH_AUTO_REDIRECT,

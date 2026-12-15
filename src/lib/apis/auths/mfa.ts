@@ -12,9 +12,11 @@ export const mfaRequest = async (
 		| 'challenge'
 		| 'enroll/start'
 		| 'enroll/confirm'
+		| 'setup/start'
 		| 'verify'
 		| 'replace'
 		| 'recovery/codes'
+		| 'disable'
 		| 'recover',
 	body?: Record<string, unknown>,
 	token?: string

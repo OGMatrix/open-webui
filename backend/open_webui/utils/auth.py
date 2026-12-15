@@ -714,7 +714,7 @@ async def create_signin_response(
     provider=None,
 ):
     """Gate every human login before issuing an application credential."""
-    from open_webui.utils.mfa import get_auth, get_mfa_config, is_mfa_required, start_mfa_login
+    from open_webui.utils.mfa import get_auth, get_mfa_config, must_verify_mfa, start_mfa_login
 
     if user.archived_at:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail=ERROR_MESSAGES.ACCESS_PROHIBITED)
@@ -725,7 +725,9 @@ async def create_signin_response(
     config = await get_mfa_config()
     if config.ENABLE_MFA and user.role not in {'admin', 'user'}:
         return {'next_step': 'pending'}
-    if is_mfa_required(source, config):
+    # Enforcement decides for everyone; an account that enrolled itself is
+    # challenged too, so voluntary protection is not a paper lock.
+    if must_verify_mfa(source, config, current.mfa):
         return await start_mfa_login(current, source, oauth_session_id=oauth_session_id, provider=provider)
     return await create_session_response(
         request, user, db, response, set_cookie=set_cookie, source=source, auth=current

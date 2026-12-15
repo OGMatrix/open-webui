@@ -48,7 +48,7 @@ class MfaResetTicket(BaseModel):
 
 class MfaChallenge(BaseModel):
     token_hash: str
-    type: Literal['enroll', 'verify', 'replace', 'recover']
+    type: Literal['enroll', 'verify', 'replace', 'recover', 'setup']
     expires_at: int
     attempts: int = Field(default=0, ge=0)
     auth_method: Literal['password', 'ldap', 'oauth', 'trusted_header', 'system', 'api']
@@ -131,6 +131,12 @@ class MfaStatusResponse(BaseModel):
     enabled: bool
     required: bool
     recovery_codes_remaining: int
+    # Whether users may add an authenticator themselves while enforcement is off.
+    self_service: bool = False
+
+
+class MfaDisableResponse(BaseModel):
+    disabled: bool = True
 
 
 class MfaSetupResponse(BaseModel):

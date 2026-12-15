@@ -33,6 +33,7 @@ MFA_CONFIG_KEYS = {
     'ENABLE_MFA': 'auth.mfa.enable',
     'MFA_ALLOW_OAUTH_BYPASS': 'auth.mfa.allow_oauth_bypass',
     'MFA_ALLOW_TRUSTED_HEADER_BYPASS': 'auth.mfa.allow_trusted_header_bypass',
+    'MFA_ALLOW_SELF_SERVICE': 'auth.mfa.allow_self_service',
 }
 
 
@@ -40,6 +41,7 @@ class MfaConfigForm(BaseModel):
     ENABLE_MFA: StrictBool = False
     MFA_ALLOW_OAUTH_BYPASS: StrictBool = False
     MFA_ALLOW_TRUSTED_HEADER_BYPASS: StrictBool = False
+    MFA_ALLOW_SELF_SERVICE: StrictBool = True
 
 
 async def get_mfa_config() -> MfaConfigForm:
@@ -51,6 +53,23 @@ async def get_mfa_config() -> MfaConfigForm:
 
 def is_mfa_required(auth_method: str, config: MfaConfigForm) -> bool:
     if not config.ENABLE_MFA:
+        return False
+    if auth_method == 'oauth' and config.MFA_ALLOW_OAUTH_BYPASS:
+        return False
+    return not (auth_method == 'trusted_header' and config.MFA_ALLOW_TRUSTED_HEADER_BYPASS)
+
+
+def must_verify_mfa(auth_method: str, config: MfaConfigForm, mfa: MfaData | None) -> bool:
+    """Whether a login of this method has to pass the authenticator gate.
+
+    Enforcement decides for everyone; self-service decides for whoever enrolled
+    themselves, so a voluntarily protected account is asked for its code even
+    when the operator enforces nothing. A bypass still exempts the method: it
+    means the operator decided that method proves identity on its own.
+    """
+    if is_mfa_required(auth_method, config):
+        return True
+    if mfa is None or not mfa.secret or not config.MFA_ALLOW_SELF_SERVICE:
         return False
     if auth_method == 'oauth' and config.MFA_ALLOW_OAUTH_BYPASS:
         return False
@@ -182,7 +201,9 @@ def new_challenge(auth: AuthModel, kind: str, auth_method: str, auth_time: int, 
 
 def challenge_response(token: str, challenge: MfaChallenge) -> dict:
     return {
-        'next_step': 'enroll' if challenge.type == 'replace' else challenge.type,
+        # Both continue through the enrollment screen; the setup challenge was
+        # started from a signed-in session and confirms without a fresh login.
+        'next_step': 'enroll' if challenge.type in ('replace', 'setup') else challenge.type,
         'challenge_token': token,
         'expires_in': max(0, challenge.expires_at - int(time.time())),
     }
@@ -208,7 +229,7 @@ async def load_challenge(token: str, kinds: set[str], *, attempt: bool = False):
         mfa = auth.mfa.model_copy(deep=True) if auth.mfa else MfaData()
         slot = 'manage_challenge' if kinds == {'replace'} else 'login_challenge'
         if (
-            'replace' in kinds
+            ('replace' in kinds or 'setup' in kinds)
             and mfa.manage_challenge
             and hmac.compare_digest(mfa.manage_challenge.token_hash, token_hash(token))
         ):
@@ -225,7 +246,8 @@ async def load_challenge(token: str, kinds: set[str], *, attempt: bool = False):
         user = await Users.get_user_by_id(user_id)
         if user is None or user.role not in {'admin', 'user'}:
             raise HTTPException(403, 'Account is awaiting approval.')
-        if not (await get_mfa_config()).ENABLE_MFA:
+        config = await get_mfa_config()
+        if not (config.ENABLE_MFA or config.MFA_ALLOW_SELF_SERVICE):
             raise HTTPException(403, 'MFA is disabled. Please sign in again.')
         if not attempt:
             return user, auth, mfa, challenge, slot
@@ -269,7 +291,7 @@ def setup_details(secret: str, email: str) -> dict:
 async def start_mfa_enrollment(token: str) -> dict:
     from starlette.concurrency import run_in_threadpool
 
-    user, auth, mfa, challenge, slot = await load_challenge(token, {'enroll', 'replace'})
+    user, auth, mfa, challenge, slot = await load_challenge(token, {'enroll', 'replace', 'setup'})
     if challenge.secret:
         secret = decrypt_secret(challenge.secret)
     else:
@@ -278,6 +300,29 @@ async def start_mfa_enrollment(token: str) -> dict:
         setattr(mfa, slot, challenge)
         await save_mfa(auth, mfa)
     return await run_in_threadpool(setup_details, secret, user.email)
+
+
+async def start_mfa_setup(user_id: str, claims: dict, *, request=None) -> dict:
+    """Begin a voluntary enrollment from a signed-in session.
+
+    An account that already has a factor has nothing to set up here -- it
+    replaces its factor through manage_mfa instead. The challenge rides the
+    manage slot and confirms without a fresh login, so the user stays signed
+    in and comes out of it holding recovery codes.
+    """
+    if not (await get_mfa_config()).MFA_ALLOW_SELF_SERVICE:
+        raise HTTPException(403, 'Your administrator has disabled self-service authenticators.')
+    if int(time.time()) - claims.get('auth_time', 0) > CHALLENGE_SECONDS:
+        raise HTTPException(403, 'reauthentication_required')
+    auth = await limit_account(user_id, 'setup', expected_stamp=claims.get('session_stamp'), check_stamp=True)
+    mfa = auth.mfa.model_copy(deep=True) if auth.mfa else MfaData()
+    if mfa.secret:
+        raise HTTPException(409, 'An authenticator is already configured. Replace it instead.')
+    token, challenge = new_challenge(auth, 'setup', claims['auth_method'], claims['auth_time'])
+    mfa.manage_challenge = challenge
+    await save_mfa(auth, mfa)
+    await record_mfa_event('auth.mfa.setup_started', user_id, request=request)
+    return challenge_response(token, challenge)
 
 
 def consume_factor(mfa: MfaData, code: str, recovery: bool) -> None:
@@ -295,7 +340,7 @@ def consume_factor(mfa: MfaData, code: str, recovery: bool) -> None:
 
 
 async def confirm_mfa_enrollment(token: str, code: str, *, request=None):
-    user, auth, mfa, challenge, _ = await load_challenge(token, {'enroll', 'replace'}, attempt=True)
+    user, auth, mfa, challenge, _ = await load_challenge(token, {'enroll', 'replace', 'setup'}, attempt=True)
     step = matching_step(decrypt_secret(challenge.secret), code.strip()) if challenge.secret else None
     if step is None:
         await record_mfa_event('auth.mfa.failed', user.id, request=request)
@@ -328,7 +373,8 @@ async def verify_mfa_challenge(token: str, code: str, recovery: bool, *, request
 async def manage_mfa(user_id: str, claims: dict, code: str, recovery: bool, *, replace: bool, request=None):
     if int(time.time()) - claims.get('auth_time', 0) > CHALLENGE_SECONDS:
         raise HTTPException(403, 'reauthentication_required')
-    if not (await get_mfa_config()).ENABLE_MFA:
+    config = await get_mfa_config()
+    if not (config.ENABLE_MFA or config.MFA_ALLOW_SELF_SERVICE):
         raise HTTPException(403, 'MFA is disabled.')
     auth = await limit_account(user_id, 'factor', expected_stamp=claims.get('session_stamp'), check_stamp=True)
     mfa = auth.mfa.model_copy(deep=True)
@@ -350,6 +396,40 @@ async def manage_mfa(user_id: str, claims: dict, code: str, recovery: bool, *, r
     await save_mfa(auth, mfa, revoke=True)
     await record_mfa_event('auth.mfa.recovery_codes_regenerated', user_id, request=request)
     return {'recovery_codes': codes}
+
+
+async def disable_mfa(user_id: str, claims: dict, code: str, *, request=None) -> dict:
+    """Let a user remove their own authenticator, proving possession first.
+
+    Sessions stay: someone who types a current code is demonstrably the person
+    the factor protects, and the account returns to the state of one that never
+    enrolled. Recovery codes are for signing in, not for unlocking this -- a
+    lost authenticator on an enforced account is an administrator reset away.
+    """
+    if int(time.time()) - claims.get('auth_time', 0) > CHALLENGE_SECONDS:
+        raise HTTPException(403, 'reauthentication_required')
+    config = await get_mfa_config()
+    if not (config.ENABLE_MFA or config.MFA_ALLOW_SELF_SERVICE):
+        raise HTTPException(403, 'MFA is disabled.')
+    if is_mfa_required(claims.get('auth_method', ''), config):
+        raise HTTPException(403, 'Policy requires an authenticator. An administrator can reset it.')
+    auth = await limit_account(user_id, 'factor', expected_stamp=claims.get('session_stamp'), check_stamp=True)
+    mfa = auth.mfa.model_copy(deep=True) if auth.mfa else MfaData()
+    if not mfa.secret:
+        raise HTTPException(409, 'No authenticator is configured.')
+    try:
+        consume_factor(mfa, code, False)
+    except HTTPException:
+        await record_mfa_event('auth.mfa.failed', user_id, request=request)
+        raise
+    mfa.secret = None
+    mfa.last_step = -1
+    mfa.recovery_hashes = []
+    mfa.login_challenge = mfa.manage_challenge = mfa.reset_ticket = None
+    mfa.reset_required = False
+    await save_mfa(auth, mfa)
+    await record_mfa_event('auth.mfa.disabled', user_id, request=request)
+    return {'disabled': True}
 
 
 async def redeem_mfa_reset_token(token: str, reset_token: str):
@@ -401,7 +481,7 @@ async def reset_mfa(email: str, reason: str) -> str:
 
 async def validate_mfa_configuration(config: MfaConfigForm | None = None):
     config = config or await get_mfa_config()
-    if not config.ENABLE_MFA:
+    if not (config.ENABLE_MFA or config.MFA_ALLOW_SELF_SERVICE):
         return
     if not WEBUI_AUTH or not Config.PERSISTENT_ENABLED:
         raise ValueError('MFA requires authentication and persistent configuration.')

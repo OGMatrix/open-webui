@@ -10,6 +10,7 @@ from open_webui.env import WEBUI_AUTH_COOKIE_SAME_SITE, WEBUI_AUTH_COOKIE_SECURE
 from open_webui.models.auths import (
     MfaChallengeForm,
     MfaChallengeResponse,
+    MfaDisableResponse,
     MfaEnrollmentResponse,
     MfaFactorForm,
     MfaRecoveryCodesResponse,
@@ -97,10 +98,12 @@ async def finish_login(request, response, user, auth, challenge):
 async def get_mfa_status(request: Request, user=Depends(get_human_user)):
     auth = await mfa.get_auth(user.id)
     state = auth.mfa
+    config = await mfa.get_mfa_config()
     return {
         'enabled': bool(state and state.secret),
-        'required': mfa.is_mfa_required(request.state.claims.get('auth_method', ''), await mfa.get_mfa_config()),
+        'required': mfa.is_mfa_required(request.state.claims.get('auth_method', ''), config),
         'recovery_codes_remaining': len(state.recovery_hashes) if state else 0,
+        'self_service': config.MFA_ALLOW_SELF_SERVICE,
     }
 
 
@@ -144,6 +147,12 @@ async def confirm_mfa_enrollment(request: Request, response: Response, form_data
     return {**(await finish_login(request, response, user, auth, challenge)), 'recovery_codes': codes}
 
 
+@router.post('/setup/start', response_model=MfaChallengeResponse)
+async def start_mfa_setup(request: Request, user=Depends(get_human_user)):
+    # Voluntary enrollment from a signed-in session; no challenge cookie needed.
+    return await mfa.start_mfa_setup(user.id, request.state.claims, request=request)
+
+
 @router.post('/verify', response_model=SessionUserResponse)
 async def verify_mfa_challenge(request: Request, response: Response, form_data: MfaVerifyForm):
     user, auth, challenge = await mfa.verify_mfa_challenge(
@@ -181,6 +190,13 @@ async def regenerate_mfa_recovery_codes(request: Request, form_data: MfaFactorFo
 
     await disconnect_user_sessions(user.id)
     return result
+
+
+@router.post('/disable', response_model=MfaDisableResponse)
+async def disable_mfa_factor(request: Request, form_data: MfaFactorForm, user=Depends(get_human_user)):
+    return await mfa.disable_mfa(
+        user.id, request.state.claims, form_data.code.get_secret_value(), request=request
+    )
 
 
 @router.post('/recover', response_model=MfaChallengeResponse)

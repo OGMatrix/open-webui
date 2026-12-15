@@ -71,6 +71,7 @@
 		API_KEYS_ALLOWED_ENDPOINTS: $i18n.t('settings.admin.authentication.allowedEndpoints.label'),
 		JWT_EXPIRES_IN: $i18n.t('settings.admin.authentication.jwtExpiration.label'),
 		ENABLE_MFA: $i18n.t('Require an authenticator for all users'),
+		MFA_ALLOW_SELF_SERVICE: $i18n.t('Let users add an authenticator themselves'),
 		MFA_ALLOW_OAUTH_BYPASS: $i18n.t('Allow OAuth sign-in without an authenticator'),
 		MFA_ALLOW_TRUSTED_HEADER_BYPASS: $i18n.t(
 			'Allow trusted-header sign-in without an authenticator'
@@ -210,7 +211,13 @@
 	onMount(async () => {
 		await Promise.all([
 			(async () => {
-				adminConfig = await getAdminConfig(localStorage.token);
+				// The backend omits keys it holds no stored value for;
+				// self-service MFA defaults on, so the switch must show
+				// what the system actually does, not what is stored yet.
+				adminConfig = {
+					MFA_ALLOW_SELF_SERVICE: true,
+					...(await getAdminConfig(localStorage.token))
+				};
 			})(),
 			(async () => {
 				groups = await getGroups(localStorage.token);
@@ -371,7 +378,23 @@
 				<p class="-mt-0.5 text-[0.6875rem] leading-4 text-base-500 dark:text-base-400">
 					{$i18n.t('Changes sign out all devices. Users enroll on their next sign-in.')}
 				</p>
-				{#if adminConfig.ENABLE_MFA}
+				{#if !adminConfig.ENABLE_MFA}
+					<AdminSettingRow
+						let:labelId
+						label={$i18n.t('Let users add an authenticator themselves')}
+						><Switch
+							ariaLabelledbyId={labelId}
+							bind:state={adminConfig.MFA_ALLOW_SELF_SERVICE}
+							ariaLabel={$i18n.t('Let users add an authenticator themselves')}
+						/></AdminSettingRow
+					>
+					<p class="-mt-0.5 text-[0.6875rem] leading-4 text-base-500 dark:text-base-400">
+						{$i18n.t(
+							'Users can enable two-factor in their account settings while enforcement is off. Enrolled accounts are asked for a code at sign-in. Turning this off signs out all devices.'
+						)}
+					</p>
+				{/if}
+				{#if adminConfig.ENABLE_MFA || adminConfig.MFA_ALLOW_SELF_SERVICE}
 					<AdminSettingRow
 						let:labelId
 						label={$i18n.t('Allow OAuth sign-in without an authenticator')}
