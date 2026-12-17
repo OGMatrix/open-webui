@@ -22,6 +22,12 @@
 	export let tokensPerSecond: number | null = null;
 	/** Still reading the prompt, not yet writing. */
 	export let prefilling = false;
+	/** How full the context window is, 0 to 1, or null when unknown. */
+	export let pressure: number | null = null;
+	/** Context compaction is running; the frame holds amber until it ends. */
+	export let compacting = false;
+	/** The running answer failed; the frame goes red on its way out. */
+	export let errored = false;
 
 	export let style: GlowStyle = 'sweep';
 	/** Multiplies the pace, 0.25 to 3. */
@@ -141,8 +147,30 @@
 		prefilling,
 		speedScale: speed,
 		intensity,
-		spill
+		spill,
+		pressure,
+		compacting,
+		errored
 	});
+
+	$: mood = motion.mood;
+
+	/**
+	 * The mood the frame is painted in, held past the moment its cause ends.
+	 *
+	 * An error lands at the same instant the answer does, so `errored` would
+	 * flip back before the frame has finished leaving — the light would snap
+	 * from red to the theme colour mid-fade, which reads as a glitch rather
+	 * than as a farewell. Holding the last mood until the frame is gone, and
+	 * letting the next generation start clean, keeps each state whole.
+	 */
+	let heldMood: (typeof mood) | null = null;
+	$: if (mood !== 'active') {
+		heldMood = mood;
+	} else if (active) {
+		heldMood = null;
+	}
+	$: shownMood = heldMood ?? mood;
 
 	/** The frame itself, so its running animations can be reached. */
 	let frame: HTMLDivElement | null = null;
@@ -199,7 +227,13 @@
 		.filter(Boolean)
 		.join('; ');
 
-	$: wanted = active && (style !== 'off' || grain);
+	/*
+	 * A compaction is worth a frame of its own even with no answer running:
+	 * the mid-turn kind starts before the first token exists, and the manual
+	 * kind can start with nothing streaming at all. The style setting still
+	 * governs — 'off' means off for every mood.
+	 */
+	$: wanted = (active || compacting) && (style !== 'off' || grain);
 
 	/**
 	 * The frame outlives the answer by a moment.
@@ -278,6 +312,8 @@
 		class="generation-glow glow-{style}"
 		class:glow-reading={progress !== null}
 		class:glow-leaving={leaving}
+		class:glow-compacting={shownMood === 'compacting'}
+		class:glow-errored={shownMood === 'errored'}
 		style={variables}
 		aria-hidden="true"
 	>
@@ -369,6 +405,24 @@
 		transition:
 			opacity 400ms ease,
 			filter 400ms ease;
+	}
+
+	/*
+	 * The health moods repaint the palette rather than retempoing it: the
+	 * colours the compaction markers and the status bar already use for amber,
+	 * and the reds the error states use, so the frame speaks the same language
+	 * as the rest of the chat instead of inventing one.
+	 */
+	.generation-glow.glow-compacting {
+		--glow-a: hsl(43 96% 56%);
+		--glow-b: hsl(38 92% 50%);
+		--glow-c: hsl(32 95% 44%);
+	}
+
+	.generation-glow.glow-errored {
+		--glow-a: hsl(0 84% 60%);
+		--glow-b: hsl(12 90% 62%);
+		--glow-c: hsl(350 80% 55%);
 	}
 
 	/*

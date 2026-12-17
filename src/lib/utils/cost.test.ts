@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { estimateChatCost, estimateTurnCost, formatCost, getModelPricing } from './cost';
+import {
+	estimateChatCost,
+	estimateTurnCacheSavings,
+	estimateTurnCost,
+	formatCost,
+	getModelPricing
+} from './cost';
 import type { ChatUsage } from './tokenUsage';
 
 // Rates taken verbatim from OpenRouter's public catalogue.
@@ -109,6 +115,67 @@ describe('estimateChatCost', () => {
 			61310 * 0.00001 + 100000 * 0.000001 + 5881 * 0.00005,
 			6
 		);
+	});
+});
+
+describe('estimateTurnCacheSavings', () => {
+	it('prices the discount between the two prompt rates', () => {
+		const pricing = getModelPricing({ pricing: claudePricing })!;
+		const savings = estimateTurnCacheSavings(
+			{ promptTokens: 1000, completionTokens: 0, cachedTokens: 900 },
+			pricing
+		);
+		// 900 cached tokens at the 0.00001 - 0.000001 = 0.000009 discount.
+		expect(savings).toBeCloseTo(900 * 0.000009, 8);
+	});
+
+	it('claims nothing where the cache rate is not below the prompt rate', () => {
+		// A provider that bills cached tokens at the same price saved compute,
+		// not money; "$0.00 saved" would be true and misleading at once.
+		const flat = getModelPricing({
+			pricing: { prompt: '0.00001', completion: '0', input_cache_read: '0.00001' }
+		})!;
+		expect(
+			estimateTurnCacheSavings(
+				{ promptTokens: 1000, completionTokens: 0, cachedTokens: 900 },
+				flat
+			)
+		).toBeNull();
+	});
+
+	it('says nothing when no cache rate is published at all', () => {
+		const flat = getModelPricing({ pricing: { prompt: '0.00001', completion: '0' } })!;
+		expect(
+			estimateTurnCacheSavings(
+				{ promptTokens: 1000, completionTokens: 0, cachedTokens: 900 },
+				flat
+			)
+		).toBeNull();
+		expect(
+			estimateTurnCacheSavings({ promptTokens: 1, completionTokens: 1, cachedTokens: 0 }, null)
+		).toBeNull();
+		expect(estimateTurnCacheSavings(null, getModelPricing({ pricing: claudePricing }))).toBeNull();
+	});
+
+	it('never claims more saving than the prompt tokens it has', () => {
+		// A provider reporting cache above prompt must not invent a discount on
+		// tokens that were never in the prompt.
+		const pricing = getModelPricing({ pricing: claudePricing })!;
+		const savings = estimateTurnCacheSavings(
+			{ promptTokens: 100, completionTokens: 0, cachedTokens: 5000 },
+			pricing
+		);
+		expect(savings).toBeCloseTo(100 * 0.000009, 8);
+	});
+
+	it('reports no saving on a turn that cached nothing', () => {
+		const pricing = getModelPricing({ pricing: claudePricing })!;
+		expect(
+			estimateTurnCacheSavings(
+				{ promptTokens: 1000, completionTokens: 0, cachedTokens: 0 },
+				pricing
+			)
+		).toBe(0);
 	});
 });
 

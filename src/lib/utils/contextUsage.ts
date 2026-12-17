@@ -2,7 +2,7 @@ import { getUsageTokenCount } from '$lib/utils';
 
 export type ContextBreakdown = { system: number; tools: number; summary: number };
 
-type ContextMessage = {
+export type ContextMessage = {
 	content?: unknown;
 	output?: unknown[];
 	tool_calls?: unknown;
@@ -102,7 +102,7 @@ const withoutUsage = (message: ContextMessage): ContextMessage => ({
 	info: message.info && { ...message.info, usage: undefined }
 });
 
-const applyLatestSummaryCheckpoint = (messages: ContextMessage[]): [ContextMessage[], string] => {
+export const applyLatestSummaryCheckpoint = (messages: ContextMessage[]): [ContextMessage[], string] => {
 	for (let idx = messages.length - 1; idx >= 0; idx -= 1) {
 		const message = messages[idx];
 		const summary = getContextSummary(message);

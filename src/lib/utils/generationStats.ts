@@ -24,6 +24,12 @@ export type GenerationStats = {
 	/** Decode rate reported by the provider, when it reports one */
 	tokensPerSecond?: number;
 	promptTokens?: number;
+	/**
+	 * Prompt tokens the provider served from its prefix cache rather than
+	 * recomputing. Zero when nothing was cached; absent when the provider
+	 * reported no usage at all.
+	 */
+	cachedTokens?: number;
 	/** Prefill progress, for providers that report it while reading the prompt. */
 	prefill?: PrefillProgress;
 };
@@ -62,6 +68,13 @@ export type GenerationStatsView = {
 	prefilling: boolean;
 	/** Prefill detail, where the provider reported any. */
 	prefill: PrefillView | null;
+	/**
+	 * The share of the prompt served from cache, 0 to 100, or null when the
+	 * provider reported no usage or nothing was cached.
+	 */
+	cachedShare: number | null;
+	/** Prompt tokens served from cache, when the provider reported any. */
+	cachedTokens: number;
 };
 
 // Streamed deltas carry a single token far more often than not, so a delta
@@ -175,6 +188,22 @@ export const applyGenerationUsage = (
 		next.promptTokens = Math.trunc(promptTokens);
 	}
 
+	// The share of the prompt the provider served from its prefix cache, in
+	// the same field precedence the chat-level reader uses, so the two never
+	// disagree about what was cached.
+	const details = (payload.input_tokens_details ?? payload.prompt_tokens_details) as
+		| Record<string, unknown>
+		| undefined;
+	const cachedTokens = toFiniteNumber(
+		details?.cached_tokens ??
+			payload.cache_read_input_tokens ??
+			payload.prompt_cache_hit_tokens ??
+			payload.cache_n
+	);
+	if (cachedTokens !== null && cachedTokens >= 0) {
+		next.cachedTokens = Math.trunc(cachedTokens);
+	}
+
 	// Ollama reports `response_token/s` (or 'N/A')
 	// llama.cpp `predicted_per_second`
 	const reportedRate = toFiniteNumber(payload['response_token/s'] ?? payload.predicted_per_second);
@@ -271,6 +300,22 @@ export const getGenerationStatsView = (
 		tokensPerSecond = stats.tokens / (decodeMs / 1000);
 	}
 
+	// The cached share against the prompt as reported. A turn whose usage
+	// payload never landed has no share to show, and a provider that reports
+	// none is not the same as one that cached nothing.
+	const cachedTokens =
+		typeof stats.cachedTokens === 'number' && Number.isFinite(stats.cachedTokens)
+			? Math.max(0, Math.trunc(stats.cachedTokens))
+			: 0;
+	const promptTokens =
+		typeof stats.promptTokens === 'number' && Number.isFinite(stats.promptTokens)
+			? Math.max(0, Math.trunc(stats.promptTokens))
+			: 0;
+	const cachedShare =
+		promptTokens > 0 && typeof stats.cachedTokens === 'number'
+			? Math.min(100, (cachedTokens / promptTokens) * 100)
+			: null;
+
 	return {
 		tokens: stats.tokens,
 		tokensPerSecond,
@@ -280,7 +325,9 @@ export const getGenerationStatsView = (
 			: null,
 		exact: Boolean(stats.exact),
 		prefilling: streaming && !stats.firstTokenAt,
-		prefill: buildPrefillView(stats)
+		prefill: buildPrefillView(stats),
+		cachedShare,
+		cachedTokens
 	};
 };
 

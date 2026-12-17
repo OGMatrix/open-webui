@@ -235,6 +235,8 @@
 	import EmbeddedChatHistoryDropdown from './EmbeddedChatHistoryDropdown.svelte';
 	import ChatMenu from '$lib/components/layout/Navbar/Menu.svelte';
 	import ShareChatModal from './ShareChatModal.svelte';
+	import ContextReplayModal from './ContextReplayModal.svelte';
+	import ChatMinimap from './ChatMinimap.svelte';
 	import ChatCheck from '../icons/ChatCheck.svelte';
 	import EllipsisHorizontal from '../icons/EllipsisHorizontal.svelte';
 	import InputVariablesModal from './MessageInput/InputVariablesModal.svelte';
@@ -3003,6 +3005,12 @@
 						history.messages[data.checkpoint_message_id].contextSummary = data.context_summary;
 						history.messages[data.checkpoint_message_id].contextSummaryReplyId =
 							data.context_summary_reply_id;
+						// The fold's record, so the marker can show what was given up
+						// without waiting for the reload that would carry it anyway.
+						if (data.record) {
+							history.messages[data.checkpoint_message_id].contextCompaction = data.record;
+						}
+						history = history;
 					}
 					autoScrollToBottom();
 				} else if (type === 'chat:active') {
@@ -5781,7 +5789,9 @@
 		});
 	};
 
-	let compacting = false;
+	// The shared state, not a local flag: the composer strip, the row in the
+	// messages, and the input frame all watch `contextCompaction`, and a
+	// manual compaction is a compaction wherever it is watched from.
 	const handleManualCompact = async () => {
 		if (!contextCompactionEnabled) {
 			toast.message($i18n.t('Context compaction is disabled'));
@@ -5799,8 +5809,8 @@
 			return;
 		}
 
-		if (compacting) return;
-		compacting = true;
+		if (contextCompaction?.state === 'running') return;
+		contextCompaction = { state: 'running', startedAt: Date.now() };
 		const model = atSelectedModel?.id ?? selectedModels.find((modelId) => modelId);
 		const compactChatId = $chatId;
 		const toastId = toast.loading($i18n.t('Compacting context...'), { duration: Infinity });
@@ -5825,12 +5835,18 @@
 			serverContextUsage = result?.context_usage ?? serverContextUsage;
 			await loadChat();
 		} catch (error) {
+			contextCompaction = {
+				state: 'failed',
+				startedAt: contextCompaction?.startedAt ?? Date.now()
+			};
 			toast.error(String(error?.detail ?? error?.message ?? $i18n.t('Context compaction failed')), {
 				id: toastId,
 				duration: 4000
 			});
 		} finally {
-			compacting = false;
+			if (contextCompaction?.state === 'running') {
+				contextCompaction = null;
+			}
 			messageInput?.focus({ preventScroll: true });
 		}
 	};
@@ -7831,6 +7847,15 @@
 
 <ShareChatModal bind:show={showShareModal} chatId={$chatId} />
 
+<!--
+	The turn replay viewer: what the model was actually shown on a turn,
+	reconstructed from the history the same way the backend builds requests.
+	It opens itself from the store when a message's stats row is clicked, so
+	there is nothing to wire here beyond the branch and the system prompt it
+	counts tokens with.
+-->
+<ContextReplayModal history={history} systemPrompt={params?.system || $settings.system || ''} />
+
 <DeleteConfirmDialog
 	bind:show={showDeleteConfirm}
 	title={$i18n.t('Delete chat?')}
@@ -8057,6 +8082,26 @@
 						<div class="pointer-events-none absolute right-1 top-1/2 z-30 -translate-y-1/2">
 							<ChatOutline
 								{history}
+								renderAll={async () => {
+									await messagesRef?.renderAll();
+								}}
+								onNavigate={() => {
+									autoScroll = false;
+								}}
+							/>
+						</div>
+
+						<!--
+							The map beside the outline: same edge discipline, opposite
+							side. Where the outline says what the conversation holds,
+							this says where the reader stands in it — the viewport box
+							tracks the scroll, the marks say what happened to each
+							message, and the track is draggable.
+						-->
+						<div class="pointer-events-none absolute top-16 bottom-2 left-1 z-30 hidden @md:block">
+							<ChatMinimap
+								{history}
+								{messagesContainerId}
 								renderAll={async () => {
 									await messagesRef?.renderAll();
 								}}

@@ -7,6 +7,7 @@
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import ContextPanel from './ContextPanel.svelte';
 	import { formatTokenCount, type ChatUsage } from '$lib/utils/tokenUsage';
+	import type { ContextTimeline as ContextTimelineData } from '$lib/utils/contextTimeline';
 	import type { ModelPricing } from '$lib/utils/cost';
 
 	const i18n = getContext<Writable<i18nType>>('i18n');
@@ -17,6 +18,12 @@
 	export let usage: ChatUsage | null = null;
 	export let pricing: ModelPricing | null = null;
 	export let windowSource: 'server' | 'model' | 'setting' | null = null;
+	/** How the window filled across the chat. */
+	export let timeline: ContextTimelineData | null = null;
+	/** Where compaction fires, when it is switched on. */
+	export let compactAt: number | null = null;
+	/** The model whose server the panel can describe, when there is one. */
+	export let modelId: string | null = null;
 	/**
 	 * Down to the ring, when the row is short of room.
 	 *
@@ -75,13 +82,28 @@
 	// are short enough to sit in the row, and both beat hovering for them.
 	$: label = hasThreshold ? `${Math.round(percent)}%` : formatTokenCount(tokens);
 
+	// Where the figure came from, said in the hover too: the ring is the first
+	// place the number is read, and a number nobody can trace invites doubt.
+	$: sourceNote =
+		windowSource === 'server'
+			? $i18n.t('reported by the server')
+			: windowSource === 'setting'
+				? $i18n.t('from your settings')
+				: windowSource === 'model'
+					? $i18n.t("from the model's card")
+					: estimated
+						? $i18n.t('estimated')
+						: '';
+
 	$: ringOnly = compact && level === 'calm';
 
 	$: tooltip = hasThreshold
 		? `${$i18n.t('Context')}: ${formatTokenCount(tokens)} / ${formatTokenCount(
 				threshold as number
-			)} · ${$i18n.t('{{percent}}% used', { percent: Math.round(percent) })}`
-		: `${$i18n.t('Context')}: ${formatTokenCount(tokens)}`;
+			)} · ${$i18n.t('{{percent}}% used', { percent: Math.round(percent) })}${
+				sourceNote ? ` · ${sourceNote}` : ''
+			}`
+		: `${$i18n.t('Context')}: ${formatTokenCount(tokens)}${sourceNote ? ` · ${sourceNote}` : ''}`;
 </script>
 
 {#if visible}
@@ -128,7 +150,17 @@
 			<div
 				class="w-72 rounded-xl border border-gray-100 bg-white p-3 text-gray-900 shadow-lg dark:border-gray-800 dark:bg-gray-850 dark:text-white"
 			>
-				<ContextPanel {tokens} {threshold} {estimated} {usage} {pricing} {windowSource} />
+				<ContextPanel
+					{tokens}
+					{threshold}
+					{estimated}
+					{usage}
+					{pricing}
+					{windowSource}
+					{timeline}
+					{compactAt}
+					{modelId}
+				/>
 			</div>
 		</div>
 	</Dropdown>

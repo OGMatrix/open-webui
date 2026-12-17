@@ -322,6 +322,50 @@ export const getSystemModelConfig = async (token: string = '') => {
 	return res;
 };
 
+export type ServerStatus = {
+	modelId: string;
+	reachable: boolean;
+	servers: {
+		kind: 'ollama' | 'openai';
+		provider?: string | null;
+		reachable: boolean;
+		models?: string[];
+		model?: string | null;
+		defaultGenerationConfig?: Record<string, number> | null;
+		running?: number | null;
+		waiting?: number | null;
+		kvCacheUsage?: number | null;
+		promptTokens?: number | null;
+		generationTokens?: number | null;
+	}[];
+};
+
+/**
+ * What the server behind the model says about itself right now: what is
+ * resident, how full the KV cache is, how deep the request queue runs.
+ * Null when the model is not served locally — a remote provider has no
+ * server of ours to look at, and the panel then says so rather than guessing.
+ */
+export const getServerStatus = async (token: string = '', modelId: string): Promise<ServerStatus | null> => {
+	if (!modelId) return null;
+
+	const res = await fetch(`${WEBUI_BASE_URL}/api/v1/server-status/status/${encodeURIComponent(modelId)}`, {
+		method: 'GET',
+		headers: {
+			Accept: 'application/json',
+			'Content-Type': 'application/json',
+			...(token && { authorization: `Bearer ${token}` })
+		}
+	})
+		.then(async (res) => {
+			if (!res.ok) throw await res.json();
+			return res.json();
+		})
+		.catch(() => null);
+
+	return res;
+};
+
 export const updateSystemModelConfig = async (token: string, config: object) => {
 	let error = null;
 

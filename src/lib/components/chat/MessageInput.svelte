@@ -155,6 +155,7 @@
 	import InfoCircle from '$lib/components/icons/InfoCircle.svelte';
 	import Component from '../icons/Component.svelte';
 	import { sumChatUsage } from '$lib/utils/tokenUsage';
+	import { buildContextTimeline } from '$lib/utils/contextTimeline';
 	import { getContextWindow, getMaxOutputTokens } from '$lib/utils/contextWindow';
 	import { estimateTokens } from '$lib/utils/tokenEstimate';
 	import { compactionTrigger } from '$lib/utils/contextBudget';
@@ -628,6 +629,45 @@
 		? getGenerationStatsView(streamingMessage.generationStats)
 		: null;
 
+	/*
+	 * How full the window is, as the frame's pressure. Against the same number
+	 * the fill bar uses — the compaction threshold when there is one, the
+	 * model's window otherwise — so the frame and the panel can never disagree
+	 * about how heavy the chat has become. Null when there is no window to be
+	 * full against, which is not the same as being empty.
+	 */
+	$: glowPressure =
+		contextThresholdValue !== null && contextThresholdValue > 0 && contextTokenCount > 0
+			? Math.min(1, contextTokenCount / contextThresholdValue)
+			: null;
+
+	/*
+	 * Compaction, wherever it happens. The shared state covers the manual kind;
+	 * the in-progress marker on the answer being written covers the mid-turn
+	 * kind, which starts before the first token exists and so has no speed to
+	 * show. Either one gives the frame something amber to say.
+	 */
+	$: compactingNow =
+		contextCompaction?.state === 'running' ||
+		(streamingMessage?.output ?? []).some(
+			(item: any) =>
+				item?.type === 'open_webui:context_compaction' && item?.status === 'in_progress'
+		);
+
+	/*
+	 * The failure, read off the current message rather than the streaming one:
+	 * an error lands at the same instant the answer ends, and the frame needs
+	 * the red for the whole of its leaving fade, which happens after `done`.
+	 */
+	$: erroredNow = (() => {
+		const id = history?.currentId;
+		if (!id) {
+			return false;
+		}
+		const message = history?.messages?.[id];
+		return message?.role === 'assistant' && Boolean(message?.error);
+	})();
+
 	$: glowStyle = ($settings?.generationGlow ?? 'sweep') as GlowStyle;
 	$: glowSpeed = $settings?.generationGlowSpeed ?? 1;
 	$: glowIntensity = $settings?.generationGlowIntensity ?? 1;
@@ -842,9 +882,14 @@
 	$: contextOverflowBy = contextWouldOverflow
 		? projectedContextTokens - (contextThresholdValue as number)
 		: 0;
-	$: chatTokenUsage = sumChatUsage(
-		history?.currentId ? createMessagesList(history, history.currentId) : []
-	);
+	// The branch's messages, built once and read by both the chat totals and
+	// the timeline: the same walk must feed both, or the panel would describe
+	// a different conversation than the ring.
+	$: branchMessages = history?.currentId ? createMessagesList(history, history.currentId) : [];
+	$: chatTokenUsage = sumChatUsage(branchMessages);
+	// How the window filled across the chat, turn by turn, with the drops
+	// where compaction folded the history.
+	$: contextTimelineData = buildContextTimeline(branchMessages);
 	const getCommand = () => {
 		const chatInput = document.getElementById(inputId);
 		let word = '';
@@ -2725,6 +2770,9 @@
 											usage={chatTokenUsage}
 											pricing={modelPricing}
 											breakdown={$statusContextUsage?.breakdown ?? null}
+											timeline={contextTimelineData}
+											compactAt={compactionAt}
+											modelId={selectedModelIds[0] ?? null}
 										/>
 									</div>
 
@@ -2784,6 +2832,9 @@
 								active={streamingMessage !== null}
 								tokensPerSecond={glowView?.tokensPerSecond ?? null}
 								prefilling={glowView?.prefilling ?? false}
+								pressure={glowPressure}
+								compacting={compactingNow}
+								errored={erroredNow}
 								style={glowStyle}
 								speed={glowSpeed}
 								intensity={glowIntensity}
@@ -3488,6 +3539,9 @@
 											windowSource={contextWindowSource}
 											usage={chatTokenUsage}
 											pricing={modelPricing}
+											timeline={contextTimelineData}
+											compactAt={compactionAt}
+											modelId={selectedModelIds[0] ?? null}
 										/>
 
 										{#if reasoningMode}

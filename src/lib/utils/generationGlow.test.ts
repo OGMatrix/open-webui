@@ -118,6 +118,83 @@ describe('glowMotion', () => {
 	});
 });
 
+describe('the frame breathing with the chat\u2019s health', () => {
+	it('slows and settles as the window fills', () => {
+		// A nearly-full window makes every turn heavier; the frame has to push
+		// in the same direction the fill bar already does.
+		const fresh = glowMotion(30);
+		const heavy = glowMotion(30, { pressure: 1 });
+		expect(heavy.energy).toBeLessThan(fresh.energy);
+		expect(heavy.durationSeconds).toBeGreaterThan(fresh.durationSeconds);
+	});
+
+	it('treats an unknown window as no pressure at all', () => {
+		// Not knowing how full the chat is is not the same as it being empty,
+		// but it is also not the same as it being full: the frame simply has
+		// nothing extra to say.
+		expect(glowMotion(30, { pressure: null }).energy).toBeCloseTo(
+			glowMotion(30).energy,
+			5
+		);
+		expect(glowMotion(30, { pressure: undefined }).durationSeconds).toBeCloseTo(
+			glowMotion(30).durationSeconds,
+			5
+		);
+	});
+
+	it('clamps pressure past either edge', () => {
+		expect(glowMotion(30, { pressure: 5 }).energy).toBeCloseTo(
+			glowMotion(30, { pressure: 1 }).energy,
+			5
+		);
+		expect(glowMotion(30, { pressure: -2 }).energy).toBeCloseTo(
+			glowMotion(30).energy,
+			5
+		);
+		expect(glowMotion(30, { pressure: NaN }).energy).toBeCloseTo(
+			glowMotion(30).energy,
+			5
+		);
+	});
+
+	it('holds compaction to a slow breath however fast the model is', () => {
+		// Compaction is not a rate to be measured. Even at full tilt the frame
+		// must not race while the machinery is folding the chat.
+		const compaction = glowMotion(120, { compacting: true });
+		expect(compaction.mood).toBe('compacting');
+		expect(compaction.energy).toBeLessThanOrEqual(0.3);
+		expect(compaction.durationSeconds).toBeGreaterThanOrEqual(3.5);
+		expect(glowMotion(120).durationSeconds).toBeLessThan(compaction.durationSeconds);
+	});
+
+	it('lets compaction say it even with no rate measured', () => {
+		// The mid-turn kind starts before the first token exists.
+		const compaction = glowMotion(null, { compacting: true });
+		expect(compaction.mood).toBe('compacting');
+		expect(compaction.energy).toBeLessThanOrEqual(0.3);
+		expect(Number.isFinite(compaction.durationSeconds)).toBe(true);
+	});
+
+	it('lets an error keep the pace but change the colour', () => {
+		const errored = glowMotion(30, { errored: true });
+		expect(errored.mood).toBe('errored');
+		expect(errored.durationSeconds).toBeCloseTo(glowMotion(30).durationSeconds, 5);
+		expect(errored.energy).toBeCloseTo(glowMotion(30).energy, 5);
+	});
+
+	it('lets compaction outrank an error', () => {
+		// Both can be true at once — a compaction whose turn then failed — and
+		// the amber says the more useful of the two.
+		expect(glowMotion(30, { compacting: true, errored: true }).mood).toBe('compacting');
+	});
+
+	it('reports an ordinary answer, at any pressure, as active', () => {
+		expect(glowMotion(30).mood).toBe('active');
+		expect(glowMotion(30, { pressure: 0.9 }).mood).toBe('active');
+		expect(glowMotion(30, { pressure: null }).mood).toBe('active');
+	});
+});
+
 describe('the variables handed to CSS', () => {
 	it('names every property the frame reads', () => {
 		const vars = glowVariables(glowMotion(30));

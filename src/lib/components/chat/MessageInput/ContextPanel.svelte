@@ -8,8 +8,12 @@
 	import { formatTokenCount, formatTokenRate, type ChatUsage } from '$lib/utils/tokenUsage';
 	import { formatGenerationDuration } from '$lib/utils/generationStats';
 	import SpeedSparkline from './SpeedSparkline.svelte';
+	import ContextTimeline from './ContextTimeline.svelte';
+	import ServerStatusPanel from './ServerStatusPanel.svelte';
+	import type { ContextTimeline as ContextTimelineData } from '$lib/utils/contextTimeline';
 	import {
 		estimateChatCost,
+		estimateTurnCacheSavings,
 		estimateTurnCost,
 		formatCost,
 		type ModelPricing
@@ -43,6 +47,12 @@
 		summary: number;
 		conversation: number;
 	} | null = null;
+	/** How the window filled across the chat, when there are turns to show. */
+	export let timeline: ContextTimelineData | null = null;
+	/** Where compaction fires, when it is switched on. */
+	export let compactAt: number | null = null;
+	/** The model whose server this panel can describe, when there is one. */
+	export let modelId: string | null = null;
 
 	let showDetails = false;
 
@@ -114,6 +124,13 @@
 		usage?.lastTurn && usage.lastTurn.promptTokens > 0
 			? Math.round((usage.lastTurn.cachedTokens / usage.lastTurn.promptTokens) * 100)
 			: null;
+	// The same, across the whole chat, and what the cache saved against
+	// recomputing every one of those tokens.
+	$: chatCacheShare =
+		usage && usage.promptTokens > 0
+			? Math.round((usage.cachedTokens / usage.promptTokens) * 100)
+			: null;
+	$: chatCacheSavings = usage ? estimateTurnCacheSavings(usage, pricing) : null;
 </script>
 
 <div class="text-xs">
@@ -190,6 +207,25 @@
 		{/if}
 	{/if}
 
+	<!--
+		The story of the fill, not just its present: the climb turn by turn,
+		the drops where compaction folded the history, and the projection of
+		where the pace is headed.
+	-->
+	<ContextTimeline {timeline} {threshold} currentTokens={tokens} {compactAt} />
+
+	<!--
+		What the server behind the model says about itself right now: what is
+		resident, how full the KV cache is, how deep the queue runs. The only
+		part of this panel that is not counted here in the browser — it is read
+		from the server itself, through the backend's probe.
+	-->
+	{#if modelId}
+		<div class="mt-2 border-t border-gray-100 pt-2 dark:border-gray-800">
+			<ServerStatusPanel {modelId} />
+		</div>
+	{/if}
+
 	{#if hasDetails && usage}
 		<button
 			type="button"
@@ -221,6 +257,32 @@
 								>{formatTokenCount(usage.promptTokens)}</span
 							>
 						</div>
+						{#if usage.cachedTokens > 0}
+							<div class="flex items-baseline justify-between gap-3">
+								<span class="text-gray-500 dark:text-gray-400">
+									{$i18n.t('Served from cache')}{#if chatCacheShare !== null}<span
+											class="ml-1 text-gray-400 dark:text-gray-600">{chatCacheShare}%</span
+										>{/if}
+								</span>
+								<span class="shrink-0 tabular-nums text-gray-600 dark:text-gray-300">
+									{formatTokenCount(usage.cachedTokens)}
+									{#if chatCacheSavings !== null}
+										<!--
+											The money is only claimed where a published cache rate actually
+											bills below the prompt rate; otherwise the tokens speak for
+											themselves and nothing is said about savings.
+										-->
+										<span
+											class="ml-1.5 text-gray-400 dark:text-gray-600"
+											title={$i18n.t(
+												'What serving those tokens from the provider\u2019s prompt cache saved against recomputing them.'
+											)}
+											>{formatCost(chatCacheSavings)}</span
+										>
+									{/if}
+								</span>
+							</div>
+						{/if}
 						<div class="flex items-baseline justify-between gap-3">
 							<span class="text-gray-500 dark:text-gray-400">{$i18n.t('Generated')}</span>
 							<span class="shrink-0 tabular-nums text-gray-600 dark:text-gray-300"

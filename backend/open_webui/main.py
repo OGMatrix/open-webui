@@ -192,6 +192,7 @@ from open_webui.routers import (
     runtimes,
     scim,
     search,
+    server_status,
     skills,
     system_model,
     tasks,
@@ -788,6 +789,7 @@ app.mount('/ws', socket_app)
 
 app.include_router(ollama.router, prefix='/ollama', tags=['ollama'])
 app.include_router(openai.router, prefix='/openai', tags=['openai'])
+app.include_router(server_status.router, prefix='/api/v1/server-status', tags=['server-status'])
 
 
 app.include_router(pipelines.router, prefix='/api/v1/pipelines', tags=['pipelines'])

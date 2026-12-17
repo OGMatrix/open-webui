@@ -82,6 +82,31 @@ export const estimateChatCost = (
 ): number | null => estimateTurnCost(usage, pricing);
 
 /**
+ * What serving the prompt from cache saved against recomputing it.
+ *
+ * Only a published cache rate below the prompt rate is a saving: a provider
+ * that bills cached tokens at the same price saved compute, not money, and
+ * saying "$0.00 saved" would be true and misleading at once. Null when
+ * there is nothing published to base it on.
+ */
+export const estimateTurnCacheSavings = (
+	turn: TurnUsage | null,
+	pricing: ModelPricing | null
+): number | null => {
+	if (!turn || !pricing || pricing.cachedPrompt === null) {
+		return null;
+	}
+
+	const discount = pricing.prompt - pricing.cachedPrompt;
+	if (discount <= 0) {
+		return null;
+	}
+
+	const cached = Math.min(turn.cachedTokens, turn.promptTokens);
+	return cached * discount;
+};
+
+/**
  * Money, at a precision that stays useful when a chat costs a fraction of a cent.
  */
 export const formatCost = (usd: number): string => {

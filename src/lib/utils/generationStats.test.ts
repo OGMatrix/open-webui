@@ -204,3 +204,108 @@ describe('generationStats', () => {
 		expect(formatTokensPerSecond(1234.5)).toBe('1235');
 	});
 });
+
+describe('the prefix-cache share of a turn', () => {
+	it('records what the provider reports as cached', () => {
+		const stats = applyGenerationUsage(
+			createGenerationStats(T0),
+			{
+				completion_tokens: 100,
+				prompt_tokens: 5000,
+				input_tokens_details: { cached_tokens: 4600 }
+			},
+			T0 + 200
+		);
+		expect(stats.cachedTokens).toBe(4600);
+		expect(stats.promptTokens).toBe(5000);
+	});
+
+	it('reads the shapes the other providers send', () => {
+		// Anthropic, DeepSeek and llama.cpp each name the field differently,
+		// and the chip has to light up for all of them or none of them.
+		expect(
+			applyGenerationUsage(createGenerationStats(T0), {
+				output_tokens: 10,
+				cache_read_input_tokens: 300
+			}).cachedTokens
+		).toBe(300);
+		expect(
+			applyGenerationUsage(createGenerationStats(T0), {
+				completion_tokens: 10,
+				prompt_cache_hit_tokens: 700
+			}).cachedTokens
+		).toBe(700);
+		expect(
+			applyGenerationUsage(createGenerationStats(T0), {
+				predicted_n: 10,
+				cache_n: 900
+			}).cachedTokens
+		).toBe(900);
+	});
+
+	it('records a turn that cached nothing as zero, not as silence', () => {
+		// Zero cached is an answer the provider gave; absent is one it did not.
+		const stats = applyGenerationUsage(
+			createGenerationStats(T0),
+			{
+				completion_tokens: 10,
+				prompt_tokens: 100,
+				input_tokens_details: { cached_tokens: 0 }
+			},
+			T0 + 200
+		);
+		expect(stats.cachedTokens).toBe(0);
+	});
+
+	it('keeps the silence when the provider said nothing about cache', () => {
+		const stats = applyGenerationUsage(
+			createGenerationStats(T0),
+			{ completion_tokens: 10 },
+			T0 + 200
+		);
+		expect(stats.cachedTokens).toBeUndefined();
+	});
+
+	it('surfaces the share and the count in the view', () => {
+		let stats = applyGenerationUsage(
+			createGenerationStats(T0),
+			{
+				completion_tokens: 100,
+				prompt_tokens: 5000,
+				input_tokens_details: { cached_tokens: 4600 }
+			},
+			T0 + 200
+		);
+		stats = completeGenerationStats(stats, T0 + 3000);
+		const view = getGenerationStatsView(stats, T0 + 3000, false);
+
+		expect(view?.cachedTokens).toBe(4600);
+		expect(view?.cachedShare).toBeCloseTo(92, 5);
+	});
+
+	it('says nothing about the share when the usage never landed', () => {
+		// No prompt count means no denominator; guessing would be a lie.
+		let stats = recordGenerationDelta(createGenerationStats(T0), 'Hello', T0 + 100);
+		stats = completeGenerationStats(stats, T0 + 3000);
+		const view = getGenerationStatsView(stats, T0 + 3000, false);
+
+		expect(view?.cachedShare).toBeNull();
+		expect(view?.cachedTokens).toBe(0);
+	});
+
+	it('never lets the share pass a hundred', () => {
+		// A provider reporting cache above the prompt must not draw an
+		// impossible percentage.
+		let stats = applyGenerationUsage(
+			createGenerationStats(T0),
+			{
+				completion_tokens: 10,
+				prompt_tokens: 100,
+				input_tokens_details: { cached_tokens: 500 }
+			},
+			T0 + 200
+		);
+		stats = completeGenerationStats(stats, T0 + 3000);
+		expect(getGenerationStatsView(stats, T0 + 3000, false)?.cachedShare).toBe(100);
+	});
+});

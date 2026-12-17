@@ -77,6 +77,7 @@
 	import OutputEditView from './OutputEditView.svelte';
 	import { getOutputText, replaceOutputMessageText, type OutputItem } from './structuredOutput';
 	import { getChatContext } from '$lib/components/chat/context';
+	import { getModelPricing } from '$lib/utils/cost';
 
 	const { audioQueue, models } = getChatContext();
 
@@ -1066,6 +1067,8 @@
 								<GenerationStats
 									stats={message.generationStats}
 									streaming={!message.done && !message.error}
+									pricing={getModelPricing(model)}
+									messageId={message?.id ?? null}
 								/>
 							{/if}
 

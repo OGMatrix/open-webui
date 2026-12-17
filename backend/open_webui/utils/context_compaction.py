@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import logging
 import re
+import time
 from dataclasses import dataclass
 from itertools import takewhile
 from typing import Any
@@ -139,12 +140,27 @@ async def compact_messages(
     checkpoint_message_id = checkpoint.get('id') or metadata.get('user_message_id') or metadata.get('message_id')
     # Usage reported up to the reply before this turn was counted before the summary.
     reply_id = (metadata.get('user_message') or {}).get('parentId')
+
+    config = await _load_config()
+    _threshold, window, window_source = _resolve_threshold(
+        config, metadata.get('params') or {}, request, models.get(model_id), model_id
+    )
+    record = _build_compaction_record(
+        split.compacted, split.messages, new_summary, model_id, window, window_source
+    )
+
     # Only whole-turn user boundaries correspond to persisted chat checkpoints.
     if checkpoint.get('role') == 'user' and is_saved_chat_id(chat_id) and checkpoint_message_id:
         await Chats.upsert_message_to_chat_by_id_and_message_id(
             chat_id,
             checkpoint_message_id,
-            {'contextSummary': new_summary, 'contextSummaryReplyId': reply_id},
+            {
+                'contextSummary': new_summary,
+                'contextSummaryReplyId': reply_id,
+                # Rides the data JSON catch-all column, like contextSummaryReplyId:
+                # no migration, and it comes back with the message on every read.
+                'contextCompaction': record,
+            },
             touch=False,
         )
 
@@ -169,6 +185,7 @@ async def compact_messages(
                     'checkpoint_message_id': checkpoint.get('id'),
                     'context_summary': new_summary,
                     'context_summary_reply_id': reply_id,
+                    'record': record,
                 },
             }
         )
@@ -228,8 +245,22 @@ async def compact_chat_branch(request, user, chat: Any, model_id: str, models: d
         summary,
         config['prompt_template'],
     )
+
+    _threshold, window, window_source = _resolve_threshold(
+        config, (chat.chat or {}).get('params') or {}, request, models.get(model_id) if model_id else None, model_id
+    )
+    record = _build_compaction_record(compacted, messages, new_summary, model_id, window, window_source)
+
     await Chats.upsert_message_to_chat_by_id_and_message_id(
-        chat.id, current_id, {'contextSummary': new_summary, 'contextSummaryReplyId': None}, touch=False
+        chat.id,
+        current_id,
+        {
+            'contextSummary': new_summary,
+            'contextSummaryReplyId': None,
+            # Rides the data JSON catch-all column, like the automatic path's.
+            'contextCompaction': record,
+        },
+        touch=False,
     )
 
     return {
@@ -238,6 +269,9 @@ async def compact_chat_branch(request, user, chat: Any, model_id: str, models: d
         'dropped_messages': len(compacted),
         'kept_messages': len(messages),
         'summary_chars': len(new_summary),
+        # The same record the marker will read back after the reload, so the
+        # caller can show the fold without waiting for it.
+        'record': record,
     }
 
 
@@ -375,6 +409,62 @@ def _build_context_usage(
         'window_source': window_source,
         'enabled': enabled,
         'source': 'estimated',
+    }
+
+
+# How much of the folded history the record carries as excerpts: enough to show
+# what was given up, few enough that a long chat's fold stays a readable list.
+FOLDED_EXCERPT_LIMIT = 12
+FOLDED_EXCERPT_CHARS = 160
+
+
+def _message_excerpt(message: dict) -> dict:
+    """One folded message, in the shape the marker and the replay show it."""
+    role = message.get('role') or 'unknown'
+    preview = (get_content_from_message(message) or '').strip()
+    if not preview:
+        tool_calls = message.get('tool_calls') or []
+        if tool_calls:
+            preview = ', '.join(call.get('function', {}).get('name') or 'tool' for call in tool_calls)
+        elif role == 'tool':
+            preview = 'tool result'
+    preview = ' '.join(preview.split())
+    if len(preview) > FOLDED_EXCERPT_CHARS:
+        preview = f'{preview[:FOLDED_EXCERPT_CHARS].rstrip()}…'
+    return {'id': message.get('id'), 'role': role, 'preview': preview}
+
+
+def _build_compaction_record(
+    compacted: list[dict],
+    kept: list[dict],
+    summary: str | None,
+    model_id: str | None,
+    window: int,
+    window_source: str,
+) -> dict:
+    """What a compaction did, in the shape the marker and the replay read back.
+
+    The folded messages are never deleted — compaction only changes how requests
+    are built — so this record describes the fold while the chat still holds
+    every message it folded, and the token figures are the same estimator the
+    threshold is measured with, so the two cannot disagree about what was saved.
+    """
+    kept_tokens = _estimate_messages_tokens(kept)
+    tokens_before = _estimate_messages_tokens(compacted) + kept_tokens
+    tokens_after = kept_tokens + (_estimate_tokens(f'[CONVERSATION SUMMARY]\n{summary}') if summary else 0)
+    return {
+        'droppedMessages': len(compacted),
+        'keptMessages': len(kept),
+        'tokensBefore': tokens_before,
+        'tokensAfter': tokens_after,
+        'tokensFreed': max(0, tokens_before - tokens_after),
+        'window': window,
+        'windowSource': window_source,
+        'model': model_id,
+        # Seconds, like every other timestamp the chat carries.
+        'at': int(time.time()),
+        # The newest folds first: they are the ones closest to what was kept.
+        'folded': [_message_excerpt(message) for message in reversed(compacted[-FOLDED_EXCERPT_LIMIT:])],
     }
 
 

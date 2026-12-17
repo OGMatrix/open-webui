@@ -48,6 +48,17 @@ export const hasInterior = (style: GlowStyle): boolean => INTERIOR_STYLES.has(st
 const SLOW = 2;
 const FAST = 120;
 
+/**
+ * What the frame is saying right now, beyond speed.
+ *
+ * Speed is the message during an ordinary answer. The other two moods exist
+ * because the frame's job is to say what the machinery is doing, and a
+ * compaction or a failure is not a speed of answering — it is a different
+ * thing happening, which wants a different colour rather than a different
+ * tempo of the same one.
+ */
+export type GlowMood = 'active' | 'compacting' | 'errored';
+
 export type GlowMotion = {
 	/** 0 while stalled, 1 at full tilt. */
 	energy: number;
@@ -59,6 +70,8 @@ export type GlowMotion = {
 	bloomPx: number;
 	/** How far light reaches past the frame, in pixels. 0 when switched off. */
 	spillPx: number;
+	/** Which condition the frame is expressing; picks the palette. */
+	mood: GlowMood;
 };
 
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
@@ -77,11 +90,26 @@ export const glowMotion = (
 		speedScale?: number;
 		intensity?: number;
 		spill?: number;
+		/**
+		 * How full the context window is, 0 to 1, or null when the window is
+		 * not known. A heavy turn reads as a heavy turn: the frame slows and
+		 * settles as the prompt approaches what the server can hold, so the
+		 * last turns of a full chat feel different from the first.
+		 */
+		pressure?: number | null;
+		/** Context compaction is running. The frame goes amber and slow. */
+		compacting?: boolean;
+		/** The running answer failed. The frame goes red as it leaves. */
+		errored?: boolean;
 	} = {}
 ): GlowMotion => {
 	const speedScale = clamp(options.speedScale ?? 1, 0.25, 3);
 	const intensity = clamp(options.intensity ?? 1, 0, 2);
 	const spill = clamp(options.spill ?? 1, 0, 2);
+	const pressure =
+		typeof options.pressure === 'number' && Number.isFinite(options.pressure)
+			? clamp(options.pressure, 0, 1)
+			: 0;
 
 	let energy: number;
 	if (options.prefilling) {
@@ -95,17 +123,41 @@ export const glowMotion = (
 		energy = Math.log(rate / SLOW) / Math.log(FAST / SLOW);
 	}
 
-	energy = clamp(energy, 0, 1);
+	// A nearly-full window makes every turn heavier: less liveliness, and a
+	// longer turn on top of it. Both push in the same direction the fill bar
+	// already does, so the frame stops contradicting the panel.
+	energy = clamp(energy * (1 - 0.4 * pressure), 0, 1);
+
+	const mood: GlowMood = options.compacting
+		? 'compacting'
+		: options.errored
+			? 'errored'
+			: 'active';
+
+	if (mood === 'compacting') {
+		/*
+		 * Compaction is slow, deliberate work that happens beside the answer,
+		 * not a rate to be measured. Capping the energy and stretching the turn
+		 * to a slow breath keeps the frame out of the speed business entirely;
+		 * the amber palette does the saying.
+		 */
+		energy = Math.min(energy, 0.3);
+	}
 
 	/*
-	 * A full turn takes six seconds when barely moving and one when flying.
+	 * A full turn takes six seconds when barely moving and one when flying,
+	 * lengthened by context pressure and floored while compacting.
 	 *
 	 * Rounded to the same two decimals the CSS variable is written with. The
 	 * frame's phase is corrected whenever this changes, and correcting it
 	 * against a number the stylesheet never received would push the light off
 	 * by exactly the difference.
 	 */
-	const durationSeconds = Math.round((clamp(6 - energy * 5, 0.6, 12) / speedScale) * 100) / 100;
+	let durationSeconds = clamp(6 - energy * 5, 0.6, 12) * (1 + 0.7 * pressure);
+	if (mood === 'compacting') {
+		durationSeconds = Math.max(durationSeconds, 3.5);
+	}
+	durationSeconds = Math.round((durationSeconds / speedScale) * 100) / 100;
 
 	return {
 		energy,
@@ -119,7 +171,8 @@ export const glowMotion = (
 		 * size breathes reads as unsteady rather than as fast. Speed is already
 		 * being said, by the band travelling round the edge.
 		 */
-		spillPx: intensity === 0 ? 0 : Math.round(clamp(spill * 22, 0, 60))
+		spillPx: intensity === 0 ? 0 : Math.round(clamp(spill * 22, 0, 60)),
+		mood
 	};
 };
 

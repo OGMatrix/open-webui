@@ -10,11 +10,17 @@
 		getGenerationStatsView,
 		type GenerationStats
 	} from '$lib/utils/generationStats';
+	import { estimateTurnCacheSavings, formatCost, type ModelPricing } from '$lib/utils/cost';
+	import { openContextReplay } from '$lib/stores/contextReplay';
 
 	const i18n = getContext<Writable<i18nType>>('i18n');
 
 	export let stats: GenerationStats | null = null;
 	export let streaming = false;
+	/** Published rates, where the provider has any, to price the cache's saving. */
+	export let pricing: ModelPricing | null = null;
+	/** The assistant message whose turn the replay chip opens, when there is one. */
+	export let messageId: string | null = null;
 
 	// good balance
 	const TICK_MS = 100;
@@ -64,6 +70,42 @@
 
 	$: rateTooltip = $i18n.t('Tokens per second, measured from the first token onward.');
 
+	// The cache chip: how much of the prompt the provider did not recompute.
+	// The saving is only claimed where the provider publishes a cache rate
+	// below the prompt rate; otherwise the chip says tokens, not money.
+	$: cachePromptTokens =
+		view && view.cachedShare !== null && view.cachedShare > 0
+			? Math.round(view.cachedTokens / (view.cachedShare / 100))
+			: 0;
+	$: cacheSavings =
+		view && view.cachedTokens > 0
+			? estimateTurnCacheSavings(
+					{ promptTokens: cachePromptTokens, completionTokens: 0, cachedTokens: view.cachedTokens },
+					pricing
+				)
+			: null;
+	$: cacheTooltip =
+		view && view.cachedTokens > 0
+			? [
+					$i18n.t(
+						'{{tokens}} prompt tokens were served from the provider cache instead of being recomputed.',
+						{ tokens: view.cachedTokens.toLocaleString() }
+					),
+					cachePromptTokens > 0
+						? $i18n.t('That is {{percent}}% of the prompt.', {
+								percent: Math.round((view.cachedTokens / cachePromptTokens) * 100)
+							})
+						: null,
+					cacheSavings !== null && cacheSavings > 0
+						? $i18n.t('Saved about {{cost}} against recomputing them.', {
+								cost: formatCost(cacheSavings)
+							})
+						: null
+				]
+					.filter(Boolean)
+					.join('\n')
+			: '';
+
 	$: prefillTooltip = view?.prefill
 		? [
 				$i18n.t('The model is processing the prompt. Generation has not started yet.'),
@@ -82,11 +124,12 @@
 	onDestroy(stopTicking);
 </script>
 
-{#if view && (view.tokens > 0 || streaming)}
+{#if (view && (view.tokens > 0 || streaming)) || (messageId && !streaming)}
 	<div
 		class="flex items-center gap-2.5 mt-1.5 text-xs tabular-nums text-gray-400 dark:text-gray-600 select-none"
 		aria-live="off"
 	>
+		{#if view}
 		{#if view.prefilling}
 			<Tooltip content={prefillTooltip} placement="top-start" className="flex items-center gap-1">
 				<svg
@@ -182,6 +225,74 @@
 				<span aria-label={$i18n.t('Tokens per second')}>
 					{formatTokensPerSecond(view.tokensPerSecond)} t/s
 				</span>
+			</Tooltip>
+		{/if}
+
+		{#if view.cachedTokens > 0}
+			<!--
+				The share of the prompt the provider served from cache. A
+				prefix cache that hit is the difference between a turn that
+				re-reads the conversation and one that remembers it, and it is
+				worth seeing next to the speed it bought.
+			-->
+			<Tooltip content={cacheTooltip} placement="top-start" className="flex items-center gap-1">
+				<svg
+					xmlns="http://www.w3.org/2000/svg"
+					fill="none"
+					viewBox="0 0 24 24"
+					stroke-width="2"
+					stroke="currentColor"
+					aria-hidden="true"
+					class="size-3"
+				>
+					<path
+						stroke-linecap="round"
+						stroke-linejoin="round"
+						d="M16.5 10.5V6.75a4.5 4.5 0 1 0-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 0 0 2.25-2.25v-6.75a2.25 2.25 0 0 0-2.25-2.25H6.75a2.25 2.25 0 0 0-2.25 2.25v6.75a2.25 2.25 0 0 0 2.25 2.25Z"
+					/>
+				</svg>
+				<span aria-label={$i18n.t('Prompt tokens served from cache')}>
+					{#if view.cachedShare !== null}{Math.round(view.cachedShare)}% {/if}cached
+				</span>
+			</Tooltip>
+		{/if}
+		{/if}
+
+		{#if messageId && !streaming}
+			<!--
+				Time travel: the request this turn was answered from, rebuilt
+				from the history exactly as the backend builds it — including
+				whatever a compaction folded away. The numbers above describe
+				the turn; this shows the conversation it stood on.
+			-->
+			<Tooltip
+				content={$i18n.t('See what the model was shown on this turn, even what a compaction folded away.')}
+				placement="top-start"
+				className="flex items-center gap-1"
+			>
+				<button
+					type="button"
+					class="flex items-center gap-1 transition-colors hover:text-base-600 dark:hover:text-base-300"
+					aria-label={$i18n.t('Replay this turn\'s context')}
+					on:click={() => openContextReplay(messageId as string)}
+				>
+					<svg
+						xmlns="http://www.w3.org/2000/svg"
+						fill="none"
+						viewBox="0 0 24 24"
+						stroke-width="2"
+						stroke="currentColor"
+						aria-hidden="true"
+						class="size-3"
+					>
+						<path
+							stroke-linecap="round"
+							stroke-linejoin="round"
+							d="M9 15 3 9l6-6M3 9h11.25A6.75 6.75 0 0 1 21 15.75v0a6.75 6.75 0 0 1-6.75 6.75H9"
+						/>
+					</svg>
+					<span>{$i18n.t('Replay')}</span>
+				</button>
 			</Tooltip>
 		{/if}
 	</div>

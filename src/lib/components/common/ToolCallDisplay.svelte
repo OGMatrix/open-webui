@@ -21,6 +21,7 @@
 	import Image from './Image.svelte';
 	import ToolValue from './ToolCallDisplay/ToolValue.svelte';
 	import { describeValue, summariseArguments, toolHue } from '$lib/utils/toolCalls';
+	import { formatGenerationDuration } from '$lib/utils/generationStats';
 	import FullHeightIframe from './FullHeightIframe.svelte';
 	import DiffBlock from '$lib/components/chat/Messages/DiffBlock.svelte';
 	import {
@@ -49,6 +50,12 @@
 		embeds?: string;
 		done?: string;
 		status?: string;
+		/** The receipt: the call's own duration, in seconds. */
+		durationSeconds?: string;
+		/** Estimated tokens the result added to the context. */
+		contextTokens?: string;
+		/** Estimated tokens the arguments cost as generated output. */
+		argumentTokens?: string;
 	} = {};
 
 	// Commands and file edits from terminal agents, drawn as a terminal block or a diff.
@@ -319,6 +326,44 @@
 	$: parsedArgs = parseArguments(args);
 	$: parsedResult = parseJSONString(result);
 
+	/*
+	 * The receipt: what this one call cost, in time and in context.
+	 *
+	 * The duration is the backend's own measurement. The token figures are
+	 * estimates from the text sizes -- the same chars-per-token the stream
+	 * stats use -- and only for a call that has finished, since a running
+	 * call has no result to measure yet.
+	 */
+	const toCount = (value: string | undefined): number | null => {
+		if (!value) return null;
+		const parsed = Number(value);
+		return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+	};
+	$: receiptDuration = isDone ? toCount(attributes?.durationSeconds) : null;
+	$: receiptContextTokens = isDone ? toCount(attributes?.contextTokens) : null;
+	$: receiptArgumentTokens = isDone ? toCount(attributes?.argumentTokens) : null;
+	$: hasReceipt = receiptDuration !== null || receiptContextTokens !== null;
+	$: receiptTooltip = [
+		receiptDuration !== null
+			? $i18n.t('The call took {{duration}}.', {
+					duration: formatGenerationDuration(receiptDuration * 1000)
+				})
+			: null,
+		receiptContextTokens
+			? $i18n.t('The result put about {{tokens}} tokens into the context.', {
+					tokens: receiptContextTokens.toLocaleString()
+				})
+			: null,
+		receiptArgumentTokens
+			? $i18n.t('The arguments cost about {{tokens}} tokens to generate.', {
+					tokens: receiptArgumentTokens.toLocaleString()
+				})
+			: null,
+		$i18n.t('Token figures are estimated from the text sizes.')
+	]
+		.filter(Boolean)
+		.join('\n');
+
 	const toggleOpen = () => {
 		open = !open;
 	};
@@ -471,6 +516,26 @@
 						</button>
 					</span>
 				{:else}
+					{#if hasReceipt}
+						<!--
+							What the call cost, right where the row ends: the
+							time it took and the tokens its result put into the
+							context. Small, because it is a footnote to the
+							label, but there for anyone keeping score.
+						-->
+						<Tooltip content={receiptTooltip} placement="top" className="flex shrink-0">
+							<span
+								class="flex items-center gap-1 font-mono text-[0.625rem] tabular-nums text-base-400 dark:text-base-500"
+							>
+								{#if receiptDuration !== null}
+									<span>{formatGenerationDuration(receiptDuration * 1000)}</span>
+								{/if}
+								{#if receiptContextTokens !== null}
+									<span>· ≈{receiptContextTokens.toLocaleString()} tok</span>
+								{/if}
+							</span>
+						</Tooltip>
+					{/if}
 					{#if live}
 						<Tooltip content={$i18n.t('View session')} className="flex shrink-0">
 							<button

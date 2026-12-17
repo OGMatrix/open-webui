@@ -30,6 +30,9 @@ export type OutputItem = {
 	code?: string;
 	lang?: string;
 	duration?: number | string | null;
+	/** When the call started and ended, ms or s epoch depending on the writer. */
+	started_at?: number | null;
+	ended_at?: number | null;
 	action?: Record<string, unknown>;
 	actions?: Array<Record<string, unknown>>;
 	queries?: unknown[];
@@ -54,6 +57,16 @@ export type OutputDetailToken = {
 		embeds?: string;
 		output?: string;
 		status?: string;
+		/**
+		 * The receipt: how long the call took, and roughly what it cost the
+		 * context. Both optional -- a call still running has neither yet, and
+		 * a provider that reports no timing has the first never.
+		 */
+		durationSeconds?: string;
+		/** Tokens the result added to the context, estimated from its size. */
+		contextTokens?: string;
+		/** Tokens the arguments cost as generated output, estimated. */
+		argumentTokens?: string;
 	};
 };
 
@@ -139,6 +152,26 @@ const GROUPABLE_OUTPUT_TYPES = new Set([
 	'file_search_call',
 	'computer_call'
 ]);
+
+/**
+ * A rough token count from text size, the same chars-per-token the stream
+ * stats use. The receipt is an estimate and says so; a real tokenizer per
+ * tool result would cost more than the number is worth.
+ */
+const estimateTextTokens = (text: string): number =>
+	text ? Math.max(1, Math.round(text.length / 4)) : 0;
+
+/** The call's own duration in seconds, when the backend stamped one. */
+const stampedDuration = (item: OutputItem): number | null => {
+	const duration = item.duration;
+	if (typeof duration === 'string') {
+		const parsed = Number(duration);
+		return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+	}
+	return typeof duration === 'number' && Number.isFinite(duration) && duration >= 0
+		? duration
+		: null;
+};
 
 const OPENAI_TOOL_NAMES: Record<string, string> = {
 	web_search_call: 'Web Search',
@@ -268,6 +301,21 @@ export function buildToolCallToken(
 	}
 
 	const text = getToolResultText(resultItem);
+
+	// The receipt. The duration is the backend's own measurement of the call;
+	// the token figures are estimates of what the call put into and took out
+	// of the conversation -- the result feeds the next prompt, the arguments
+	// were generated -- and only once the call has finished.
+	const durationSeconds = isDone ? stampedDuration(item) : null;
+	const argumentText =
+		typeof item.arguments === 'string'
+			? item.arguments
+			: item.arguments == null
+				? ''
+				: JSON.stringify(item.arguments);
+	const contextTokens = isDone && text ? estimateTextTokens(text) : null;
+	const argumentTokens = isDone && argumentText ? estimateTextTokens(argumentText) : null;
+
 	return {
 		summary: isPending
 			? 'Tool Approval Needed'
@@ -294,6 +342,9 @@ export function buildToolCallToken(
 						: '',
 			done: isDone ? 'true' : 'false',
 			status,
+			durationSeconds: durationSeconds !== null ? String(durationSeconds) : undefined,
+			contextTokens: contextTokens !== null ? String(contextTokens) : undefined,
+			argumentTokens: argumentTokens !== null ? String(argumentTokens) : undefined,
 			// ToolCallDisplay HTML-decodes these, like legacy <details> attributes.
 			arguments: encode(stringifyAttribute(item.arguments ?? '')),
 			files: encode(stringifyAttribute(resultItem?.files)),

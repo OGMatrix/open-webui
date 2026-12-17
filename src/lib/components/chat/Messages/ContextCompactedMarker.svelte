@@ -37,6 +37,8 @@
 		windowSource?: string;
 		model?: string;
 		at?: number;
+		/** Excerpts of the newest folded messages, newest first. */
+		folded?: { id?: string; role?: string; preview?: string }[];
 	} | null = null;
 
 	let open = false;
@@ -72,6 +74,29 @@
 		[$i18n.t('Model'), detail?.model ?? ''],
 		[$i18n.t('When'), when]
 	].filter(([, value]) => value !== '') as [string, string][];
+
+	// How many folds the record carried, and how many messages it replaced:
+	// the difference is what the excerpt list quietly left out.
+	$: folded = (detail?.folded ?? []).filter(
+		(entry) => typeof entry?.preview === 'string' && entry.preview.trim() !== ''
+	);
+	$: foldedOmitted =
+		dropped !== null && folded.length > 0 && dropped > folded.length ? dropped - folded.length : 0;
+
+	const roleLabel = (role: string | undefined): string => {
+		switch (role) {
+			case 'user':
+				return $i18n.t('You');
+			case 'assistant':
+				return $i18n.t('Assistant');
+			case 'tool':
+				return $i18n.t('Tool');
+			case 'system':
+				return $i18n.t('System');
+			default:
+				return role ?? $i18n.t('Message');
+		}
+	};
 </script>
 
 <div class="my-2 w-full" data-context-compacted={id}>
@@ -119,6 +144,45 @@
 								<div class="min-w-0 flex-1 text-gray-800 dark:text-gray-200">{value}</div>
 							</div>
 						{/each}
+					</div>
+				</div>
+			{/if}
+
+			{#if folded.length}
+				<div>
+					<div
+						class="mb-1.5 px-1 text-[0.625rem] font-normal tracking-wider text-gray-400 uppercase dark:text-gray-500"
+					>
+						{$i18n.t('What was folded')}
+					</div>
+					<ul class="space-y-1 px-1 text-xs">
+						{#each folded as entry, idx (entry.id ?? idx)}
+							<li class="flex min-w-0 items-baseline gap-2">
+								<span
+									class="w-16 shrink-0 text-right text-[0.6875rem] text-gray-400 dark:text-gray-500"
+									>{roleLabel(entry.role)}</span
+								>
+								<span class="min-w-0 flex-1 break-words text-gray-700 dark:text-gray-300"
+									>{entry.preview}</span
+								>
+							</li>
+						{/each}
+						{#if foldedOmitted}
+							<li class="px-1 text-gray-400 dark:text-gray-500">
+								{$i18n.t('{{count}} more were folded', { count: foldedOmitted })}
+							</li>
+						{/if}
+					</ul>
+					<!--
+						The fold changes what the model is shown, not what the chat
+						holds: every folded message is still here, reachable through
+						the branch. Saying so is the difference between a compaction
+						and an amnesia.
+					-->
+					<div class="mt-1 px-1 text-[0.6875rem] text-gray-400 dark:text-gray-500">
+						{$i18n.t(
+							'These messages are still in the chat — only what the model is shown changed.'
+						)}
 					</div>
 				</div>
 			{/if}
