@@ -341,9 +341,9 @@
 	export let onEmbeddedChatTitle: ((chatId: string, title: string) => void | Promise<void>) | null =
 		null;
 	// The HTML and SVG found in this chat's answers. An embedded chat can open them only
-	// through onOpenArtifacts; the main chat opens them in its own tabs.
-	export let artifacts: Writable<{ type: string; content: string }[]> = writable([]);
-	export let onOpenArtifacts: ((code?: string) => void) | null = null;
+	// through onOpenPreview; the main chat opens them in its own tabs.
+	export let previews: Writable<{ type: string; content: string }[]> = writable([]);
+	export let onOpenPreview: ((code?: string) => void) | null = null;
 	export let onOpenMachinePath: OpenMachinePath | null = null;
 
 	let loading = true;
@@ -624,14 +624,14 @@
 	 */
 	let contextCompaction: { state: 'running' | 'failed'; startedAt: number } | null = null;
 
-	const openArtifacts = (code?: string) => {
+	const openPreview = (code?: string) => {
 		// the list is rebuilt after a debounce, so it can lag behind the block being opened
 		getContents();
-		if (embedded) onOpenArtifacts?.(code);
-		else tabs?.openArtifacts(code);
+		if (embedded) onOpenPreview?.(code);
+		else tabs?.openPreview(code);
 	};
 	// a notes chat has nowhere to show them
-	$: canOpenArtifacts = !embedded || !!onOpenArtifacts;
+	$: canOpenPreview = !embedded || !!onOpenPreview;
 
 	$: pathMachine = $machines?.find((machine) => machine.id === $selectedMachineId);
 	$: canOpenPath =
@@ -943,7 +943,11 @@
 		message?.role === 'assistant' &&
 		(message.user_id ?? chat?.user_id) === $user?.id &&
 		!message.done &&
-		!message.output?.some((item) => item?.type === 'function_call' && item.status === 'pending');
+		!message.output?.some(
+			(item) =>
+				item?.type === 'function_call' &&
+				['pending', 'queued', 'requires_approval'].includes(item.status)
+		);
 
 	const answerPendingAskUser = async (messageId, callId, answers, timedOut = false) => {
 		if (!$chatId || !messageId || !callId) {
@@ -3722,7 +3726,8 @@
 			console.log('File uploaded successfully:', uploadedFile);
 
 			// Update file item with upload results
-			fileItem.status = 'uploaded';
+			fileItem.status = uploadedFile.error ? 'error' : 'uploaded';
+			fileItem.error = uploadedFile.error ?? '';
 			fileItem.file = uploadedFile;
 			fileItem.id = uploadedFile.id;
 			fileItem.size = file.size;
@@ -3730,7 +3735,8 @@
 			fileItem.url = `${uploadedFile.id}`;
 
 			files = files;
-			toast.success($i18n.t('File uploaded successfully'));
+			if (uploadedFile.error) toast.warning(uploadedFile.error);
+			else toast.success($i18n.t('File uploaded successfully'));
 		} catch (e) {
 			console.error('Error uploading file:', e);
 			fileItem.status = 'error';
@@ -3859,7 +3865,7 @@
 				contentsRAF = null;
 			}, 0);
 		} else {
-			artifacts.set([]);
+			previews.set([]);
 		}
 	};
 
@@ -4244,7 +4250,7 @@
 			}
 		});
 
-		artifacts.set(contents);
+		previews.set(contents);
 	};
 
 	// Web functions
@@ -4759,6 +4765,7 @@
 
 				chatContent.history ??= convertMessagesToHistory(chatContent.messages);
 				const loadedSequences: Record<string, number> = loadedChat.stream_sequences ?? {};
+				const loadedMessages = { ...chatContent.history.messages };
 				// Keep live updates received while the chat was loading.
 				for (const [messageId, message] of Object.entries(history.messages)) {
 					const loadedSequence = loadedSequences[messageId];
@@ -4875,8 +4882,12 @@
 						runIds = null;
 						// No active tasks and message incomplete → generation was interrupted
 						if (pendingRunIds.length === 0) {
-							for (const message of Object.values(history.messages)) {
-								if (canFinish(message)) {
+							for (const [messageId, message] of Object.entries(history.messages)) {
+								if (
+									loadedMessages[messageId] === message &&
+									!messageStreams[messageId]?.queue.length &&
+									canFinish(message)
+								) {
 									message.done = true;
 									history = history;
 								}
@@ -5714,7 +5725,9 @@
 		chatFiles.push(
 			..._files.filter(
 				(item) =>
-					['doc', 'text', 'note', 'chat', 'folder', 'collection'].includes(item.type) ||
+					['doc', 'text', 'note', 'canvas', 'artifact', 'chat', 'folder', 'collection'].includes(
+						item.type
+					) ||
 					(item.type === 'file' && !isRasterImageContentType(item?.content_type))
 			)
 		);
@@ -6078,12 +6091,10 @@
 		folderSection === 'overview'
 			? null
 			: {
-					files: $i18n.t('Files'),
-					chats: $i18n.t('Chats'),
 					tasks: $i18n.t('Tasks'),
-					notes: $i18n.t('Notes'),
-					automations: $i18n.t('Automations'),
-					knowledge: $i18n.t('Knowledge')
+					chats: $i18n.t('Chats'),
+					knowledge: $i18n.t('Knowledge'),
+					library: $i18n.t('Library')
 				}[folderSection];
 
 	// Renaming the folder from its tab saves like the Edit Folder modal.
@@ -6696,7 +6707,9 @@
 		files.push(
 			...(userMessage?.files ?? []).filter(
 				(item) =>
-					['doc', 'text', 'note', 'chat', 'collection', 'folder'].includes(item.type) ||
+					['doc', 'text', 'note', 'canvas', 'artifact', 'chat', 'collection', 'folder'].includes(
+						item.type
+					) ||
 					(item.type === 'file' && !isRasterImageContentType(item?.content_type))
 			)
 		);
@@ -7562,16 +7575,15 @@
 		await sessionStorage.removeItem(getChatInputKey(chatId));
 	};
 
-	const moveChatHandler = async (chatId, folderId) => {
-		if (chatId && folderId) {
-			const res = await updateChatFolderIdById(localStorage.token, chatId, folderId).catch(
-				(error) => {
-					toast.error(`${error}`);
-					return null;
-				}
-			);
+	const moveChatHandler = async (id, folderId) => {
+		if (id) {
+			const res = await updateChatFolderIdById(localStorage.token, id, folderId).catch((error) => {
+				toast.error(`${error}`);
+				return null;
+			});
 
 			if (res) {
+				if ($chatId === id) chat = res;
 				updateFolderChatLists(res, folderId);
 				await refreshChatList(localStorage.token, { refreshPinned: true });
 				await refreshFolderChatLists();
@@ -8171,7 +8183,7 @@
 										{onInsertToNote}
 										onOpenInCanvas={openInCanvas}
 										{contextCompaction}
-										onOpenArtifacts={canOpenArtifacts ? openArtifacts : null}
+										onOpenPreview={canOpenPreview ? openPreview : null}
 										onOpenPath={canOpenPath ? openPath : null}
 										threads={$chatThreads ?? []}
 										onOpenThreads={chatStatus ? () => (showChatStatus = true) : null}
@@ -8444,6 +8456,7 @@
 									onSuggestionCancel={sendWithoutWaiting}
 									onSuggestionNeverAgain={stopSuggestingIntegrations}
 									onNewFolderChat={() => tabs?.openFeatureTab('chat')}
+									onOpenFiles={(target, path, type) => tabs?.openMachinePath(target, path, type)}
 									bind:folderTabActions
 									bind:folderSection
 									{selectedMachineId}
@@ -8584,7 +8597,7 @@
 					bind:chatHistory={history}
 					bind:files
 					chatId={$chatId}
-					mainArtifacts={artifacts}
+					mainPreviews={previews}
 					bind:this={tabs}
 					folderId={chat ? (chat.folder_id ?? null) : ($selectedFolder?.id ?? null)}
 					chatUser={chatOwner}

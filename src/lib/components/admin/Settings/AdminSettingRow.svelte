@@ -13,7 +13,7 @@
      where "which switch belongs to which line" comes from. A band on hover
      ties the two ends together without moving anything. -->
 <div
-	class="group/setting-row -mx-2 has-[button[id$=-control]:enabled]:[&_label]:cursor-pointer has-[button[id$=-control]:disabled]:[&_label]:cursor-not-allowed flex min-h-7 items-center justify-between gap-4 rounded-lg px-2 py-1 transition-colors hover:bg-gray-50 dark:hover:bg-white/[0.03] {className}"
+	class="group/setting-row -mx-2 has-[button[id$=-control]:enabled]:[&_label]:cursor-pointer has-[button[id$=-control]:disabled]:[&_label]:cursor-not-allowed flex min-h-7 flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-lg px-2 py-1 transition-colors hover:bg-gray-50 dark:hover:bg-white/[0.03] {className}"
 >
 	<label
 		for={`${labelId}-control`}

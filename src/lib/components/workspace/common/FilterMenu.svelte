@@ -57,6 +57,22 @@
 		onChange
 	});
 
+	// The Library lists share this choice, as they share their layout.
+	export const folderSection = (
+		i18n: I18n,
+		value: string,
+		onChange: (folderOption: string) => void
+	): FilterSection => ({
+		label: i18n.t('Folder'),
+		icon: 'folder',
+		value,
+		items: [{ value: 'none', label: i18n.t('No folder') }],
+		onChange: (folderOption: string) => {
+			localStorage.libraryFolderOption = folderOption;
+			onChange(folderOption);
+		}
+	});
+
 	export const workspaceSections = (
 		i18n: I18n,
 		userId: string | undefined,
@@ -233,7 +249,7 @@
 							>{#if section.icon === 'tag'}<TagIcon
 									className="size-3.5"
 									strokeWidth="1.5"
-								/>{:else}<FileNavIcon name={section.icon} size={14} />{/if}</span
+								/>{:else}<FileNavIcon name={section.icon} class="size-3.5" />{/if}</span
 						>
 					{/if}
 					<span class="min-w-0 flex-1 truncate text-start">{section.label}</span>
@@ -251,11 +267,7 @@
 
 				{#if section.search}
 					<div class="flex h-[1.6875rem] items-center gap-2 px-2">
-						<FileNavIcon
-							name="search"
-							size={12}
-							class="shrink-0 text-base-400 dark:text-base-500"
-						/>
+						<FileNavIcon name="search" class="size-3 shrink-0 text-base-400 dark:text-base-500" />
 						<input
 							class="min-w-0 flex-1 bg-transparent text-[0.8125rem] outline-none placeholder:text-base-400 dark:placeholder:text-base-500"
 							aria-label={section.search}

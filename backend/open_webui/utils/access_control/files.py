@@ -1,6 +1,6 @@
 import logging
 
-from open_webui.env import ENABLE_TOOL_SERVERS
+from open_webui.env import ENABLE_TOOL_SERVERS, ENABLE_TOOLS, PROFILE_IMAGE_ALLOWED_MIME_TYPES
 from open_webui.models.access_grants import AccessGrants
 from open_webui.models.canvases import Canvases
 from open_webui.models.channels import Channels
@@ -12,6 +12,7 @@ from open_webui.models.groups import Groups
 from open_webui.models.knowledge import Knowledges
 from open_webui.models.models import Models
 from open_webui.models.notes import NoteModel, Notes, get_note_files
+from open_webui.models.tools import Tools
 from open_webui.models.users import UserModel, Users
 from open_webui.utils.access_control import has_connection_access
 from open_webui.utils.access_control.canvases import has_canvas_access
@@ -67,6 +68,7 @@ async def has_access_to_file(
     - The canvas the file was uploaded to (read only)
     - Shared chats where the file owner owns the chat or attached the file (read only)
     - Shared notes whose owner owns the attached file (read only)
+    - Workspace tools that use the file as their icon (read only)
     - Tool server connections that use the file as their icon (read only)
 
     NOTE: This does NOT check direct file ownership — callers should check
@@ -110,8 +112,13 @@ async def has_access_to_file(
         return True
 
     # An image on a canvas is uploaded to it: the file itself says which canvas, as only its owner can set.
+    is_profile_image = False
     if access_type == 'read':
         file = await Files.get_file_by_id(file_id, db=db)
+        # A profile image reference must not grant access to other kinds of files.
+        # Legacy records can hold a list as content_type.
+        content_type = (file.meta or {}).get('content_type') if file else None
+        is_profile_image = isinstance(content_type, str) and content_type in PROFILE_IMAGE_ALLOWED_MIME_TYPES
         data = (file.meta or {}).get('data') if file else None
         canvas_id = data.get('canvas_id') if isinstance(data, dict) else None
         canvas = await Canvases.get_canvas_by_id(canvas_id, db=db) if canvas_id else None
@@ -155,7 +162,11 @@ async def has_access_to_file(
     # Check if the file is directly attached to a shared workspace model (per the ownership
     # note above, model access is conferred only for files the model owner owns).
     model_owners = await Models.get_model_owner_ids_by_file_id(
-        file_id, owner_id=file_owner_id, db=db, include_background=access_type == 'read'
+        file_id,
+        owner_id=file_owner_id,
+        db=db,
+        include_background=access_type == 'read',
+        include_profile_image=is_profile_image,
     )
     if user.id in model_owners.values():
         return True
@@ -170,7 +181,19 @@ async def has_access_to_file(
     ):
         return True
 
-    if access_type == 'read' and ENABLE_TOOL_SERVERS:
+    if is_profile_image and ENABLE_TOOLS:
+        tool_owners = await Tools.get_tool_owner_ids_by_file_id(file_id, db=db)
+        if user.id in tool_owners.values() or await AccessGrants.get_accessible_resource_ids(
+            user_id=user.id,
+            resource_type='tool',
+            resource_ids=list(tool_owners),
+            permission='read',
+            user_group_ids=user_group_ids,
+            db=db,
+        ):
+            return True
+
+    if is_profile_image and ENABLE_TOOL_SERVERS:
         file_content_url = f'/api/v1/files/{file_id}/content'
         for connection in await Config.get('tool_server.connections', [], db=db) or []:
             if (

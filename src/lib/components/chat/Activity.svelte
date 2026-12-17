@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { getContext } from 'svelte';
+	import { getContext, type Snippet } from 'svelte';
 	import { WEBUI_NAME, user } from '$lib/stores';
 	import { WEBUI_API_BASE_URL, WEBUI_VERSION } from '$lib/constants';
 	import type { ActivityItem } from '$lib/apis/activity';
@@ -73,6 +73,16 @@
 	// Off for someone else's feed, as an admin sees it under its own heading: no heading or view
 	// menu here, and nothing is marked seen.
 	export let own = true;
+	/** On Home, how many rows the tile has room for, with the lines below the list counted as rows. They share its height. */
+	export let limit = Infinity;
+	$: fill = limit !== Infinity;
+	/** Rows of another kind at the top of the list, not counted in the limit. */
+	export let top: Snippet | undefined = undefined;
+
+	$: shown = items.slice(
+		0,
+		Math.max(1, limit - (own && $activityMoreWaiting ? 1 : 0) - (showIdentifier ? 1 : 0))
+	);
 
 	// "45s", "12m", "3h", "5d" for the last week, then a short date.
 	$: formatTime = (seconds: number) =>
@@ -209,7 +219,7 @@
 	};
 </script>
 
-<div class="w-full px-1 text-left">
+<div class="w-full px-1 text-left {fill ? 'flex h-full flex-col' : ''}">
 	{#if own}
 		<div class="mb-1 -mx-1 flex items-center justify-between">
 			<h3 id="activity-heading" class="text-xs text-base-400 dark:text-base-500">
@@ -276,19 +286,26 @@
 		</div>
 	{/if}
 
+	{@render top?.()}
+
 	{#if !items.length}
 		<p class="h-[1.6875rem] flex items-center text-[0.8125rem] text-base-400 dark:text-base-500">
 			{$i18n.t('No activity')}
 		</p>
 	{/if}
 
-	<ul aria-labelledby={own ? 'activity-heading' : undefined}>
-		{#each items as item (item.id)}
+	<ul
+		aria-labelledby={own ? 'activity-heading' : undefined}
+		class={fill ? 'flex min-h-0 flex-1 flex-col' : ''}
+	>
+		{#each shown as item (item.id)}
 			{@const fresh = item.data.unread ?? isNew(item)}
-			<li>
+			<li class={fill ? 'max-h-8 min-h-0 flex-1' : ''}>
 				<a
 					href={link(item)}
-					class="group flex items-center gap-2 h-[1.6875rem] -mx-2 px-2 rounded-lg text-[0.8125rem] transition-colors duration-75 hover:bg-base-50 dark:hover:bg-base-850"
+					class="group flex items-center gap-2 {fill
+						? 'h-full'
+						: 'h-[1.6875rem]'} -mx-2 px-2 rounded-lg text-[0.8125rem] transition-colors duration-75 hover:bg-base-50 dark:hover:bg-base-850"
 					title={formatDateDetails(item.created_at, $i18n.language)}
 				>
 					<span class="flex size-3.75 shrink-0 items-center justify-center">

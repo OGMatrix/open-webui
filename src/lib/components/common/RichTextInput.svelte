@@ -341,11 +341,8 @@
 	export let editor: Editor | null = null;
 	$: eventDispatch('editor', editor);
 
-	// Typed loosely on purpose: the socket and the session user come from
-	// stores whose types the editor has no use for, and leaving them inferred
-	// as `null` made every caller that passes a real one an error.
-	export let socket: any = null;
-	export let user: any = null;
+	export let socket: import('socket.io-client').Socket | null = null;
+	export let user: import('$lib/stores').SessionUser | null | undefined = null;
 	export let files = [];
 
 	export let documentId = '';

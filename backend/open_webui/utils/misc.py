@@ -752,6 +752,17 @@ def get_system_message(messages: list[dict]) -> dict | None:
     return None
 
 
+def get_system_prompt_from_message(message: dict) -> str:
+    content = message.get('content')
+    if isinstance(content, list):
+        return '\n'.join(
+            item['text']
+            for item in content
+            if isinstance(item, dict) and item.get('type') == 'text' and item.get('text')
+        )
+    return get_content_from_message(message) or ''
+
+
 def remove_system_message(messages: list[dict]) -> list[dict]:
     return [message for message in messages if message['role'] != 'system']
 
@@ -769,32 +780,44 @@ def merge_system_messages(messages: list[dict]) -> list[dict]:
     insert their own system message; this function consolidates
     them.
     """
-    system_contents: list[str] = []
+    system_blocks: list[dict] = []
     other_messages: list[dict] = []
 
     for message in messages:
         if message.get('role') == 'system':
+            start = len(system_blocks)
             content = message.get('content')
             if isinstance(content, list):
-                content = '\n'.join(
-                    item['text'] for item in content if isinstance(item, dict) and item.get('type') == 'text'
+                system_blocks.extend(
+                    item
+                    for item in content
+                    if isinstance(item, dict) and item.get('type') == 'text' and item.get('text')
                 )
-            else:
-                content = get_content_from_message(message)
-            if content:
-                system_contents.append(content)
+            elif content := get_content_from_message(message):
+                system_blocks.append({'type': 'text', 'text': content})
+            if (
+                message.get('cache_control')
+                and len(system_blocks) > start
+                and not system_blocks[-1].get('cache_control')
+            ):
+                system_blocks[-1] = {**system_blocks[-1], 'cache_control': message['cache_control']}
         else:
             other_messages.append(message)
 
-    if not system_contents:
+    if not system_blocks:
         return other_messages
 
-    merged = {'role': 'system', 'content': '\n'.join(system_contents)}
+    merged = {'role': 'system', 'content': system_blocks}
+    # Prompt-cache markers only work on a content block, so keep the blocks when one is marked
+    if not any(block.get('cache_control') for block in system_blocks):
+        merged['content'] = get_system_prompt_from_message(merged)
     return [merged, *other_messages]
 
 
 def update_message_content(message: dict, content: str, append: bool = True) -> dict:
     if isinstance(message['content'], list):
+        # Shallow copies of the message share these blocks
+        message['content'] = [dict(item) for item in message['content']]
         items = reversed(message['content']) if append else message['content']
         for item in items:
             if item['type'] == 'text':
@@ -1003,10 +1026,7 @@ def calculate_sha256_string(string):
 
 
 def validate_email_format(email: str) -> bool:
-    if email.endswith('@localhost'):
-        return True
-
-    return bool(re.match(r'[^@]+@[^@]+\.[^@]+', email))
+    return bool(re.fullmatch(r'[^@\s]+@(?:[^@\s.]+(?:\.[^@\s.]+)+|localhost)', email, re.IGNORECASE))
 
 
 def sanitize_filename(file_name):
@@ -1394,6 +1414,17 @@ def is_raster_image_content_type(content_type: str | None) -> bool:
     """Return True if the content type is an image that decodes as a bitmap; SVG is XML."""
     base_content_type = (content_type or '').split(';')[0].strip().lower()
     return base_content_type.startswith('image/') and base_content_type != 'image/svg+xml'
+
+
+def get_media_capability(content_type: str | None) -> str | None:
+    """Return the model capability that lets a file of this type be sent as is."""
+    base_content_type = (content_type or '').split(';')[0].strip().lower()
+    if base_content_type.startswith('audio/'):
+        return 'audio_input'
+    # Not every video type: .ts source files can arrive as video/mp2t.
+    if base_content_type in ('video/mp4', 'video/mpeg', 'video/quicktime', 'video/webm'):
+        return 'video_input'
+    return None
 
 
 def extract_urls(text: str) -> list[str]:

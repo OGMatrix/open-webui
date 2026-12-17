@@ -916,74 +916,88 @@ const extractOpenAIMessageContent = (message): string => {
 
 const convertOpenAIMessages = (convo) => {
 	// Unpack the OpenAI message map into our chat shape. Moving day for conversations.
-	const mapping = convo['mapping'];
-	const messages = [];
-	let currentId = '';
-	let lastId = null;
+	const mapping = convo['mapping'] ?? {};
+	const history: { currentId: string; messages: Record<string, Record<string, any>> } = {
+		currentId: '',
+		messages: {}
+	};
 	const uniqueModels = new Set<string>();
+	const visitedNodeIds = new Set<string>();
+	let lastMessageId = '';
 
-	for (const message_id in mapping) {
-		const message = mapping[message_id];
-		currentId = message_id;
-		try {
-			if (
-				messages.length == 0 &&
-				(message['message'] == null ||
-					(message['message']['content']['parts']?.[0] == '' &&
-						message['message']['content']['text'] == null))
-			) {
-				// Skip chat messages with no content
-				continue;
-			} else {
-				const role = message['message']?.['author']?.['role'];
-				// Skip system and tool messages — they don't map to user/assistant
-				if (role === 'system' || role === 'tool') {
-					continue;
-				}
+	const stack: Array<[string, string | null]> = [];
+	const rootIds = Object.keys(mapping).filter((nodeId) => {
+		const parentId = mapping[nodeId]?.['parent'];
+		return !parentId || !mapping[parentId];
+	});
+	for (let i = rootIds.length - 1; i >= 0; i--) {
+		stack.push([rootIds[i], null]);
+	}
 
-				const model = message['message']?.['metadata']?.['model_slug'] || 'gpt-3.5-turbo';
-				const timestamp = message['message']?.['create_time']
-					? Math.floor(message['message']['create_time'])
-					: undefined;
+	while (stack.length > 0) {
+		const [nodeId, parentId] = stack.pop()!;
+		if (visitedNodeIds.has(nodeId)) continue;
+		const node = mapping[nodeId];
+		if (!node) continue;
+		visitedNodeIds.add(nodeId);
 
-				const new_chat: Record<string, any> = {
-					id: message_id,
-					parentId: lastId,
-					childrenIds: message['children'] || [],
-					role: role !== 'user' ? 'assistant' : 'user',
-					content: extractOpenAIMessageContent(message['message']),
-					model,
-					done: true,
-					context: null,
-					...(timestamp !== undefined && { timestamp })
-				};
+		let nextParentId = parentId;
+		const message = node['message'];
+		const role = message?.['author']?.['role'];
+		const isHidden = message?.['metadata']?.['is_visually_hidden_from_conversation'];
+		const recipient = message?.['recipient'];
+		const isChatMessage =
+			!isHidden &&
+			(role === 'user' || (role === 'assistant' && (!recipient || recipient === 'all')));
+		const content = isChatMessage ? extractOpenAIMessageContent(message) : '';
 
-				if (role !== 'user') {
-					uniqueModels.add(model);
-				}
+		if (content.trim() !== '') {
+			const model = message['metadata']?.['model_slug'] || 'gpt-3.5-turbo';
+			const timestamp = message['create_time'] ? Math.floor(message['create_time']) : undefined;
 
-				messages.push(new_chat);
-				lastId = currentId;
+			history.messages[nodeId] = {
+				id: nodeId,
+				parentId,
+				childrenIds: [],
+				role,
+				content,
+				model,
+				done: true,
+				context: null,
+				...(timestamp !== undefined && { timestamp })
+			};
+
+			if (role === 'assistant') {
+				uniqueModels.add(model);
 			}
-		} catch (error) {
-			console.log('Error with', message, '\nError:', error);
+
+			if (parentId !== null) {
+				history.messages[parentId].childrenIds.push(nodeId);
+			}
+			lastMessageId = nodeId;
+			nextParentId = nodeId;
+		}
+
+		if (nodeId === convo['current_node'] && nextParentId !== null) {
+			history.currentId = nextParentId;
+		}
+
+		const children = node['children'];
+		if (Array.isArray(children)) {
+			for (let i = children.length - 1; i >= 0; i--) {
+				stack.push([children[i], nextParentId]);
+			}
 		}
 	}
 
-	// Fix up the last message's childrenIds to be empty (it's the leaf node in our
-	// linear chain regardless of what the original tree structure had)
-	if (messages.length > 0) {
-		messages[messages.length - 1].childrenIds = [];
+	if (!history.currentId) {
+		history.currentId = lastMessageId;
 	}
 
-	const history: Record<PropertyKey, (typeof messages)[number]> = {};
-	messages.forEach((obj) => (history[obj.id] = obj));
+	const messages = createMessagesList(history, history.currentId);
 
 	const chat = {
-		history: {
-			currentId: currentId,
-			messages: history // Need to convert this to not a list and instead a json object
-		},
+		history,
 		models: uniqueModels.size > 0 ? [...uniqueModels] : ['gpt-3.5-turbo'],
 		messages: messages,
 		options: {},
@@ -1057,6 +1071,15 @@ export const convertOpenAIChats = (_chats) => {
 export const isRasterImageContentType = (contentType: string | null | undefined) => {
 	const baseContentType = (contentType ?? '').split(';')[0].trim().toLowerCase();
 	return baseContentType.startsWith('image/') && baseContentType !== 'image/svg+xml';
+};
+
+/** The model capability that lets a file of this type be sent as is; .ts source files can arrive as video/mp2t. */
+export const getMediaCapability = (contentType: string | null | undefined) => {
+	const baseContentType = (contentType ?? '').split(';')[0].trim().toLowerCase();
+	if (baseContentType.startsWith('audio/')) return 'audio_input';
+	if (['video/mp4', 'video/mpeg', 'video/quicktime', 'video/webm'].includes(baseContentType))
+		return 'video_input';
+	return null;
 };
 
 export const isValidHttpUrl = (string: string) => {
@@ -2573,14 +2596,14 @@ export const renderVegaVisualization = async (spec: string, lang: string = '', i
 
 export const getCodeBlockContents = (content: string): object => {
 	// Strip thinking/reasoning and other detail blocks before extracting code
-	// to prevent code inside <details type="reasoning"> from being treated as artifacts
+	// to prevent code inside <details type="reasoning"> from being previewed
 	content = removeAllDetails(content);
 
 	const codeBlockContents = content.match(/```[\s\S]*?```/g);
 
 	let codeBlocks = [];
 
-	// Each HTML block starts an artifact; subsequent CSS and JS join the most recent group.
+	// Each HTML block starts a preview; subsequent CSS and JS join the most recent group.
 	let htmlGroups: Array<{ html: string; css: string; js: string }> = [];
 
 	const initDefaultGroup = () => {
@@ -2721,13 +2744,14 @@ export function commentLink(
 	return resourceLink(comment.resource_type, comment.resource_id, query);
 }
 
-// The page of a chat, note, task, canvas or workspace item, with any extra query.
+// The page of a chat, note, task, canvas, artifact or workspace item, with any extra query.
 export function resourceLink(type: string, id: string, query = new URLSearchParams()) {
 	let path = '/';
 	if (type === 'chat') path = `/c/${encodeURIComponent(id)}`;
 	if (type === 'note') path = `/notes/${encodeURIComponent(id)}`;
 	if (type === 'task') path = `/tasks/${encodeURIComponent(id)}`;
 	if (type === 'canvas') path = `/canvases/${encodeURIComponent(id)}`;
+	if (type === 'artifact') path = `/artifacts/${encodeURIComponent(id)}`;
 	if (['model', 'skill', 'tool'].includes(type)) {
 		path = `/workspace/${type}s/edit`;
 		query.set('id', id);

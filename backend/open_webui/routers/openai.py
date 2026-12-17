@@ -40,7 +40,7 @@ from open_webui.utils.tether import RelayClient, get_tether_connections
 from open_webui.models.users import UserModel
 from open_webui.socket.utils import RedisDict
 from open_webui.utils.access_control import check_model_access, has_connection_access, has_permission
-from open_webui.utils.anthropic import ANTHROPIC_VERSION, get_anthropic_models, is_anthropic_url
+from open_webui.utils.anthropic import ANTHROPIC_VERSION, get_anthropic_models, is_anthropic_url, strip_cache_control
 from open_webui.utils.audit import set_audit_model
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.cache import cached
@@ -1595,41 +1595,51 @@ def convert_to_responses_payload(payload: dict) -> dict:
         if role == 'assistant' and msg.get('tool_calls'):
             # Add text content as message if present
             if content:
-                text = (
-                    content
-                    if isinstance(content, str)
-                    else '\n'.join(p.get('text', '') for p in content if p.get('type') == 'text')
-                )
-                if text.strip():
-                    input_items.append(
+                if isinstance(content, list):
+                    text_parts = [
                         {
-                            'type': 'message',
-                            'role': 'assistant',
-                            'content': [{'type': 'output_text', 'text': text}],
+                            'type': 'output_text',
+                            'text': part.get('text', ''),
+                            **({'cache_control': part['cache_control']} if part.get('cache_control') else {}),
                         }
-                    )
+                        for part in content
+                        if part.get('type') == 'text' and (part.get('text') or '').strip()
+                    ]
+                else:
+                    text_parts = [{'type': 'output_text', 'text': content}] if content.strip() else []
+                if text_parts:
+                    input_items.append({'type': 'message', 'role': 'assistant', 'content': text_parts})
             # Convert each tool_call to a function_call input item
             for tool_call in msg['tool_calls']:
                 func = tool_call.get('function', {})
-                input_items.append(
-                    {
-                        'type': 'function_call',
-                        'call_id': tool_call.get('id', ''),
-                        'name': func.get('name', ''),
-                        'arguments': func.get('arguments', '{}'),
-                    }
-                )
+                item = {
+                    'type': 'function_call',
+                    'call_id': tool_call.get('id', ''),
+                    'name': func.get('name', ''),
+                    'arguments': func.get('arguments', '{}'),
+                }
+                if tool_call.get('cache_control'):
+                    item['cache_control'] = tool_call['cache_control']
+                input_items.append(item)
+            if msg.get('cache_control') and not input_items[-1].get('cache_control'):
+                input_items[-1]['cache_control'] = msg['cache_control']
             continue
 
         # Handle tool result messages
         if role == 'tool':
-            input_items.append(
-                {
-                    'type': 'function_call_output',
-                    'call_id': msg.get('tool_call_id', ''),
-                    'output': msg.get('content', ''),
-                }
+            item = {
+                'type': 'function_call_output',
+                'call_id': msg.get('tool_call_id', ''),
+                'output': msg.get('content', ''),
+            }
+            cache_control = msg.get('cache_control') or (
+                next((part['cache_control'] for part in reversed(content) if part.get('cache_control')), None)
+                if isinstance(content, list)
+                else None
             )
+            if cache_control:
+                item['cache_control'] = cache_control
+            input_items.append(item)
             continue
 
         # Convert content format
@@ -1640,8 +1650,9 @@ def convert_to_responses_payload(payload: dict) -> dict:
         elif isinstance(content, list):
             content_parts = []
             for part in content:
+                cache_control = {'cache_control': part['cache_control']} if part.get('cache_control') else {}
                 if part.get('type') == 'text':
-                    content_parts.append({'type': text_type, 'text': part.get('text', '')})
+                    content_parts.append({'type': text_type, 'text': part.get('text', ''), **cache_control})
                 elif part.get('type') == 'image_url':
                     url_data = part.get('image_url', {})
                     if isinstance(url_data, dict):
@@ -1650,7 +1661,9 @@ def convert_to_responses_payload(payload: dict) -> dict:
                     else:
                         url = url_data if isinstance(url_data, str) else ''
                         detail = 'auto'
-                    content_parts.append({'type': 'input_image', 'image_url': url, 'detail': detail})
+                    content_parts.append({'type': 'input_image', 'image_url': url, 'detail': detail, **cache_control})
+                elif part.get('type') == 'input_audio':
+                    content_parts.append(part)
                 elif part.get('type') == 'file':
                     # OpenAI-compatible proxy path only. Open WebUI attachments are handled
                     # separately via metadata.files/RAG and must not be converted here.
@@ -1658,11 +1671,14 @@ def convert_to_responses_payload(payload: dict) -> dict:
                     if isinstance(file, dict):
                         file_part = {k: file[k] for k in ('file_id', 'file_data', 'filename') if k in file}
                         if 'file_id' in file_part or 'file_data' in file_part:
-                            content_parts.append({'type': 'input_file', **file_part})
+                            content_parts.append({'type': 'input_file', **file_part, **cache_control})
         else:
             content_parts = [{'type': text_type, 'text': str(content)}]
 
-        input_items.append({'type': 'message', 'role': role, 'content': content_parts})
+        item = {'type': 'message', 'role': role, 'content': content_parts}
+        if msg.get('cache_control'):
+            item['cache_control'] = msg['cache_control']
+        input_items.append(item)
 
     responses_payload = {**payload, 'input': input_items}
 
@@ -1705,6 +1721,8 @@ def convert_to_responses_payload(payload: dict) -> dict:
             if isinstance(tool, dict) and 'function' in tool:
                 func = tool['function']
                 converted_tool = {'type': tool.get('type', 'function')}
+                if tool.get('cache_control'):
+                    converted_tool['cache_control'] = tool['cache_control']
                 if isinstance(func, dict):
                     converted_tool['name'] = func.get('name', '')
                     if 'description' in func:
@@ -1766,6 +1784,7 @@ def convert_responses_result(response: dict) -> dict:
         'object': 'chat.completion',
         'created': response.get('created_at') or int(time.time()),
         'model': response.get('model', ''),
+        **({'error': response['error']} if response.get('error') else {}),
         'choices': [
             {
                 'index': 0,
@@ -1918,7 +1937,13 @@ async def generate_chat_completion(
         payload['continue_final_message'] = True
         payload['add_generation_prompt'] = False
 
-    if api_config.get('azure') or api_config.get('provider') == 'azure':
+    is_azure = api_config.get('azure') or api_config.get('provider') == 'azure'
+
+    # OpenAI caches prompts on its own and rejects prompt-cache markers
+    if is_azure or 'api.openai.com' in url:
+        strip_cache_control(payload)
+
+    if is_azure:
         # Only set api-key header if not using Azure Entra ID authentication
         auth_type = api_config.get('auth_type', 'bearer')
         if auth_type not in ('azure_ad', 'microsoft_entra_id'):

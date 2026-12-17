@@ -6,13 +6,16 @@
 	import dayjs from '$lib/dayjs';
 	import relativeTime from 'dayjs/plugin/relativeTime';
 
-	import { WEBUI_NAME, user } from '$lib/stores';
+	import { WEBUI_NAME, canUseFolders, user } from '$lib/stores';
+	import { isPinned, pins, refreshPins, togglePin } from '$lib/stores/pins';
+	import { refreshFolderChatLists } from '$lib/stores/chatList';
 	import { getPageContext } from '$lib/utils/page';
 	import {
 		createCanvas,
 		deleteCanvasById,
 		getCanvasOwners,
 		searchCanvases,
+		updateCanvasFolderId,
 		type Canvas,
 		type CanvasPreview
 	} from '$lib/apis/canvases';
@@ -24,11 +27,13 @@
 	import Pagination from '$lib/components/common/Pagination.svelte';
 	import Dropdown from '$lib/components/common/Dropdown.svelte';
 	import DropdownMenu from '$lib/components/common/DropdownMenu.svelte';
+	import MoveToFolder from '$lib/components/common/MoveToFolder.svelte';
 	import ProfileImage from '$lib/components/chat/Messages/ProfileImage.svelte';
 	import { capitalizeFirstLetter, formatDateDetails, formatShortDate } from '$lib/utils';
 	import { groupNotes } from '$lib/components/notes/utils';
 	import Icon from '$lib/components/chat/FileNav/Icon.svelte';
 	import FilterMenu, {
+		folderSection,
 		workspaceSections,
 		type WorkspaceFilters
 	} from '$lib/components/workspace/common/FilterMenu.svelte';
@@ -39,6 +44,8 @@
 	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
 	import EllipsisHorizontal from '$lib/components/icons/EllipsisHorizontal.svelte';
 	import GarbageBin from '$lib/components/icons/GarbageBin.svelte';
+	import Pin from '$lib/components/icons/Pin.svelte';
+	import PinSlash from '$lib/components/icons/PinSlash.svelte';
 	import Check from '$lib/components/icons/Check.svelte';
 	import AdjustmentsHorizontal from '$lib/components/icons/AdjustmentsHorizontal.svelte';
 	import CanvasIcon from '$lib/components/icons/Canvas.svelte';
@@ -68,13 +75,27 @@
 	// The same filter menu and sortable columns as the Workspace lists; canvases have no tags.
 	let owners: { id: string; name: string }[] = [];
 	let filters: WorkspaceFilters = { viewOption: '', permission: '', owners: [], tags: [] };
+	let folderOption: string = localStorage?.libraryFolderOption ?? '';
+	// A search covers every folder.
+	$: canFilterFolders = $canUseFolders && !query.trim();
+	$: folderId = canFilterFolders ? folderOption : '';
 	let filterMenu: FilterMenu;
-	$: filterSections = workspaceSections($i18n, $user?.id, filters, owners, null, (change) => {
-		filters = { ...filters, ...change };
-		page = 1;
-	});
+	$: filterSections = [
+		...workspaceSections($i18n, $user?.id, filters, owners, null, (change) => {
+			filters = { ...filters, ...change };
+			page = 1;
+		}),
+		...(canFilterFolders
+			? [
+					folderSection($i18n, folderOption, (value) => {
+						folderOption = value;
+						page = 1;
+					})
+				]
+			: [])
+	];
 	$: hasFilters = Boolean(
-		query || filters.viewOption || filters.permission || filters.owners.length
+		query || filters.viewOption || filters.permission || filters.owners.length || folderId
 	);
 
 	// The layout is the note list's own setting, so Notes and Canvas show the same way.
@@ -124,6 +145,7 @@
 			view_option: filters.viewOption,
 			permission: filters.permission,
 			owner_ids: filters.owners,
+			folder_id: folderId,
 			order_by: sortKey,
 			direction: sortDirection
 		}).catch((error) => {
@@ -138,7 +160,8 @@
 		}
 	};
 
-	$: if ($active && page && filters && sortKey && sortDirection) load();
+	$: if ($active && page && filters && folderOption !== undefined && sortKey && sortDirection)
+		load();
 
 	const onSearch = () => {
 		clearTimeout(searchTimer);
@@ -160,7 +183,25 @@
 			toast.error(`${error}`);
 			return false;
 		});
-		if (ok) await load();
+		if (!ok) return;
+		void refreshPins(localStorage.token);
+		await load();
+	};
+
+	// The open row's menu; a choice in its Move submenu closes it.
+	const menus: Record<string, Dropdown> = {};
+	const move = async (canvas: Canvas, folderId: string | null) => {
+		menus[canvas.id]?.close();
+		const moved = await updateCanvasFolderId(localStorage.token, canvas.id, folderId).catch(
+			(error) => {
+				toast.error(`${error}`);
+				return null;
+			}
+		);
+		if (!moved) return;
+		toast.success($i18n.t('Canvas moved successfully'));
+		await load();
+		for (const id of [canvas.folder_id, folderId]) if (id) void refreshFolderChatLists(id);
 	};
 
 	onDestroy(() => clearTimeout(searchTimer));
@@ -181,6 +222,34 @@
 	</div>
 </ConfirmDialog>
 
+{#snippet itemMenu(canvas: Canvas)}
+	<button type="button" on:click={() => togglePin(localStorage.token, 'canvas', canvas.id)}>
+		{#if isPinned($pins, 'canvas', canvas.id)}
+			<PinSlash className="size-3.5" />
+			<span class="flex-1 text-start">{$i18n.t('Unpin')}</span>
+		{:else}
+			<Pin className="size-3.5" />
+			<span class="flex-1 text-start">{$i18n.t('Pin to Sidebar')}</span>
+		{/if}
+	</button>
+	{#if canvas.user_id === $user?.id}
+		<MoveToFolder folderId={canvas.folder_id} onMove={(id) => move(canvas, id)} />
+	{/if}
+	{#if canvas.user_id === $user?.id || $user?.role === 'admin'}
+		<hr class="border-base-50/30 dark:border-base-800/30" />
+		<button
+			type="button"
+			on:click={() => {
+				deleteTarget = canvas;
+				showDeleteConfirm = true;
+			}}
+		>
+			<GarbageBin className="size-3.5" />
+			<span class="flex-1 text-start">{$i18n.t('Delete')}</span>
+		</button>
+	{/if}
+{/snippet}
+
 <div class="space-y-0">
 	<div class="flex h-8 w-full items-center gap-2 pb-1">
 		<div class="sr-only" aria-live="polite" aria-atomic="true">
@@ -195,7 +264,7 @@
 		<label
 			class="flex h-full min-w-0 flex-1 items-center gap-2 px-1 text-base-400 dark:text-base-500"
 		>
-			<Icon name="search" size={14} class="shrink-0" />
+			<Icon name="search" class="size-3.5 shrink-0" />
 			<input
 				bind:this={searchInput}
 				class="min-w-0 flex-1 bg-transparent text-[0.8125rem] text-base-800 outline-hidden placeholder:text-base-400 dark:text-base-100 dark:placeholder:text-base-500"
@@ -249,7 +318,7 @@
 							aria-checked={displayOption === value}
 							on:click={() => setDisplayOption(value)}
 						>
-							<Icon name={icon} size={14} />
+							<Icon name={icon} class="size-3.5" />
 							<span class="flex-1 text-start">{label}</span>
 							{#if displayOption === value}<Check className="size-3! shrink-0" />{/if}
 						</button>
@@ -344,73 +413,89 @@
 							: ''} grid grid-cols-[repeat(auto-fill,minmax(min(104px,100%),1fr))] gap-1.5 p-2"
 					>
 						{#each group as canvas (canvas.id)}
-							<a
-								href={`/canvases/${canvas.id}`}
-								on:click={(event) => {
-									if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-									event.preventDefault();
-									open(`/canvases/${canvas.id}`);
-								}}
-								class="focus-ring flex min-w-0 flex-col items-center gap-1 self-start rounded-xl px-1 pt-2 pb-1.5 text-center transition-colors duration-75 hover:bg-base-50/60 dark:hover:bg-base-0/4"
-								aria-label={canvas.title}
-							>
-								<span
-									class="flex h-[5.75rem] w-[4.75rem] shrink-0 items-center justify-center rounded-lg border border-base-200 bg-base-0 text-base-400 shadow-xs dark:border-base-700 dark:bg-base-850 dark:text-base-500"
-									aria-hidden="true"
+							<div class="group relative min-w-0 self-start">
+								<a
+									href={`/canvases/${canvas.id}`}
+									on:click={(event) => {
+										if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+										event.preventDefault();
+										open(`/canvases/${canvas.id}`);
+									}}
+									class="focus-ring flex min-w-0 flex-col items-center gap-1 rounded-xl px-1 pt-2 pb-1.5 text-center transition-colors duration-75 hover:bg-base-50/60 dark:hover:bg-base-0/4"
+									aria-label={canvas.title}
 								>
-									{#if canvas.data?.preview && previewBox(canvas.data.preview)}
-										<svg
-											class="size-full p-1.5"
-											viewBox={previewBox(canvas.data.preview) ?? undefined}
-											preserveAspectRatio="xMidYMid meet"
-											fill="none"
-											stroke="currentColor"
-										>
-											{#each canvas.data.preview.boxes as box}
-												<rect
-													x={box.x}
-													y={box.y}
-													width={box.width}
-													height={box.height}
-													rx={box.shape === 'ellipse' || box.shape === 'pill'
-														? Math.min(box.width, box.height) / 2
-														: Math.min(box.width, box.height) / 6}
-													vector-effect="non-scaling-stroke"
-													stroke-dasharray={box.shape === 'group' ? '2 2' : undefined}
-													style={colorValue(box.color)
-														? `stroke: ${colorValue(box.color)}; fill: ${colorValue(box.color)}26;`
-														: ''}
-												/>
-											{/each}
-											{#each canvas.data.preview.lines as line}
-												<polyline
-													points={line.points
-														.map((point: [number, number]) => point.join(','))
-														.join(' ')}
-													vector-effect="non-scaling-stroke"
-													style={colorValue(line.color) ? `stroke: ${colorValue(line.color)};` : ''}
-												/>
-											{/each}
-										</svg>
-									{:else}
-										<CanvasIcon className="size-5" strokeWidth="1.2" />
-									{/if}
-								</span>
-								<Tooltip content={canvas.title} className="w-full min-w-0" placement="top">
 									<span
-										dir="auto"
-										class="block w-full min-w-0 truncate text-[0.8125rem] leading-[18px] text-base-800 dark:text-base-200"
-										>{canvas.title}</span
+										class="flex h-[5.75rem] w-[4.75rem] shrink-0 items-center justify-center rounded-lg border border-base-200 bg-base-0 text-base-400 shadow-xs dark:border-base-700 dark:bg-base-850 dark:text-base-500"
+										aria-hidden="true"
 									>
-								</Tooltip>
-								<span
-									class="block w-full min-w-0 truncate text-xs leading-4 text-base-500 dark:text-base-400"
-								>
-									{dayjs(canvas.updated_at / 1000000)
-										.locale($i18n.language)
-										.fromNow()}
-								</span>
-							</a>
+										{#if canvas.data?.preview && previewBox(canvas.data.preview)}
+											<svg
+												class="size-full p-1.5"
+												viewBox={previewBox(canvas.data.preview) ?? undefined}
+												preserveAspectRatio="xMidYMid meet"
+												fill="none"
+												stroke="currentColor"
+											>
+												{#each canvas.data.preview.boxes as box}
+													<rect
+														x={box.x}
+														y={box.y}
+														width={box.width}
+														height={box.height}
+														rx={box.shape === 'ellipse' || box.shape === 'pill'
+															? Math.min(box.width, box.height) / 2
+															: Math.min(box.width, box.height) / 6}
+														vector-effect="non-scaling-stroke"
+														stroke-dasharray={box.shape === 'group' ? '2 2' : undefined}
+														style={colorValue(box.color)
+															? `stroke: ${colorValue(box.color)}; fill: ${colorValue(box.color)}26;`
+															: ''}
+													/>
+												{/each}
+												{#each canvas.data.preview.lines as line}
+													<polyline
+														points={line.points
+															.map((point: [number, number]) => point.join(','))
+															.join(' ')}
+														vector-effect="non-scaling-stroke"
+														style={colorValue(line.color)
+															? `stroke: ${colorValue(line.color)};`
+															: ''}
+													/>
+												{/each}
+											</svg>
+										{:else}
+											<CanvasIcon className="size-5" strokeWidth="1.2" />
+										{/if}
+									</span>
+									<Tooltip content={canvas.title} className="w-full min-w-0" placement="top">
+										<span
+											dir="auto"
+											class="block w-full min-w-0 truncate text-[0.8125rem] leading-[18px] text-base-800 dark:text-base-200"
+											>{canvas.title}</span
+										>
+									</Tooltip>
+									<span
+										class="block w-full min-w-0 truncate text-xs leading-4 text-base-500 dark:text-base-400"
+									>
+										{dayjs(canvas.updated_at / 1000000)
+											.locale($i18n.language)
+											.fromNow()}
+									</span>
+								</a>
+								<Dropdown bind:this={menus[canvas.id]} align="end" closeOnSelect>
+									<button
+										class="absolute top-2.5 left-[calc(50%_+_12px)] flex size-6 items-center justify-center rounded-md bg-base-0/90 text-base-500 opacity-0 shadow-xs backdrop-blur-sm transition hover:text-base-800 group-hover:opacity-100 group-focus-within:opacity-100 aria-expanded:opacity-100 max-md:opacity-100 dark:bg-base-800/90 dark:text-base-400 dark:hover:text-base-100"
+										type="button"
+										aria-label={$i18n.t('More')}
+									>
+										<Icon name="three-dots" class="size-3" strokeWidth={1.4} />
+									</button>
+									<DropdownMenu slot="content" className="w-40">
+										{@render itemMenu(canvas)}
+									</DropdownMenu>
+								</Dropdown>
+							</div>
 						{/each}
 					</div>
 				{:else}
@@ -472,31 +557,20 @@
 												>{formatShortDate(canvas.updated_at / 1000000000, $i18n.language)}</time
 											>
 										</Tooltip>
-										{#if canvas.user_id === $user?.id || $user?.role === 'admin'}
-											<div class="row-menu absolute inset-y-0 end-0 flex items-center">
-												<Dropdown align="end" closeOnSelect>
-													<button
-														class="flex size-5 shrink-0 items-center justify-center rounded-lg text-base-400 transition hover:text-base-700 dark:text-base-500 dark:hover:text-base-200"
-														type="button"
-														aria-label={$i18n.t('More')}
-													>
-														<EllipsisHorizontal className="size-3.5" />
-													</button>
-													<DropdownMenu slot="content" className="w-40">
-														<button
-															type="button"
-															on:click={() => {
-																deleteTarget = canvas;
-																showDeleteConfirm = true;
-															}}
-														>
-															<GarbageBin className="size-3.5" />
-															<span class="flex-1 text-start">{$i18n.t('Delete')}</span>
-														</button>
-													</DropdownMenu>
-												</Dropdown>
-											</div>
-										{/if}
+										<div class="row-menu absolute inset-y-0 end-0 flex items-center">
+											<Dropdown bind:this={menus[canvas.id]} align="end" closeOnSelect>
+												<button
+													class="flex size-5 shrink-0 items-center justify-center rounded-lg text-base-400 transition hover:text-base-700 dark:text-base-500 dark:hover:text-base-200"
+													type="button"
+													aria-label={$i18n.t('More')}
+												>
+													<EllipsisHorizontal className="size-3.5" />
+												</button>
+												<DropdownMenu slot="content" className="w-40">
+													{@render itemMenu(canvas)}
+												</DropdownMenu>
+											</Dropdown>
+										</div>
 									</div>
 								</div>
 							</li>

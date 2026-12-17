@@ -5,6 +5,7 @@ from open_webui.internal.db import Base, get_async_db_context
 from open_webui.models.access_grants import AccessGrantModel, AccessGrants
 from open_webui.models.comments import delete_resource_comments
 from open_webui.models.notifications import emit_changes
+from open_webui.models.pins import delete_resource_pins
 from open_webui.models.tags import delete_resource_tags
 from open_webui.models.users import User, UserModel, UserResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -236,6 +237,11 @@ class CanvasTable:
             if filter.get('owner_ids'):
                 stmt = stmt.filter(Canvas.user_id.in_(filter['owner_ids']))
 
+            if filter.get('folder_id'):
+                from open_webui.utils.access_control.folders import resource_folder_filter
+
+                stmt = stmt.filter(await resource_folder_filter(Canvas.folder_id, filter['folder_id'], user_id, db=db))
+
             stmt = self._has_permission(db, stmt, filter, permission=filter.get('permission') or 'read')
 
             order_by = {'name': Canvas.title, 'created_at': Canvas.created_at}.get(
@@ -295,11 +301,34 @@ class CanvasTable:
             await db.commit()
             return await self.get_canvas_by_id(id, db=db)
 
+    async def get_canvases_by_folder_id_and_user_id(
+        self, folder_id: str, user_id: str, db: AsyncSession | None = None
+    ) -> list[CanvasModel]:
+        async with get_async_db_context(db) as db:
+            result = await db.execute(select(Canvas).filter_by(folder_id=folder_id, user_id=user_id))
+            return [await self._to_model(canvas, db=db) for canvas in result.scalars().all()]
+
+    async def update_canvas_folder_id_by_id(
+        self, id: str, folder_id: str | None, db: AsyncSession | None = None
+    ) -> CanvasModel | None:
+        async with get_async_db_context(db) as db:
+            await db.execute(update(Canvas).filter_by(id=id).values(folder_id=folder_id))
+            await db.commit()
+            return await self.get_canvas_by_id(id, db=db)
+
+    async def move_canvases_by_folder_id(
+        self, folder_id: str, new_folder_id: str | None, db: AsyncSession | None = None
+    ) -> None:
+        async with get_async_db_context(db) as db:
+            await db.execute(update(Canvas).filter_by(folder_id=folder_id).values(folder_id=new_folder_id))
+            await db.commit()
+
     async def delete_canvas_by_id(self, id: str, db: AsyncSession | None = None) -> bool:
         async with get_async_db_context(db) as db:
             await AccessGrants.revoke_all_access('canvas', id, db=db)
             recipients = await delete_resource_comments('canvas', [id], db=db)
             await delete_resource_tags('canvas', [id], db)
+            await delete_resource_pins('canvas', [id], db)
             await db.execute(delete(Canvas).filter(Canvas.id == id))
             await db.commit()
             await emit_changes(recipients)

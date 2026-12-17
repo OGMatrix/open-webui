@@ -20,6 +20,7 @@ from open_webui.utils.misc import (
     get_last_user_message,
     get_message_list,
     get_system_message,
+    get_system_prompt_from_message,
     is_empty_reply,
 )
 from open_webui.utils.payload import apply_params_to_form_data
@@ -93,7 +94,7 @@ async def split_messages(
     messages = messages[1:] if system_messages else messages
 
     messages, summary = _apply_latest_summary_checkpoint(messages)
-    system_prompt = system_prompt or (get_content_from_message(system_messages[0]) if system_messages else '')
+    system_prompt = system_prompt or (get_system_prompt_from_message(system_messages[0]) if system_messages else '')
     token_threshold, _window, _source = _resolve_threshold(
         config, metadata.get('params') or {}, request, model, model_id
     )
@@ -474,7 +475,7 @@ def estimate_context_breakdown(form_data: dict, summary: str | None, model_syste
     model_system is the model's own system prompt, which provider routes add after this runs.
     """
     system_message = get_system_message(form_data.get('messages', []))
-    system_tokens = _estimate_tokens(get_content_from_message(system_message) or '') if system_message else 0
+    system_tokens = _estimate_tokens(get_system_prompt_from_message(system_message)) if system_message else 0
     # The summary rides in the system message as its last block.
     summary_tokens = _estimate_tokens(f'[CONVERSATION SUMMARY]\n{summary}') if summary else 0
     return {
@@ -775,7 +776,7 @@ def _estimate_messages_tokens(messages: list[dict]) -> int:
             for item in content:
                 if not isinstance(item, dict):
                     total += _estimate_tokens(item)
-                elif item.get('type') in {'image', 'image_url'}:
+                elif item.get('type') in {'image', 'image_url', 'input_audio', 'video_url'}:
                     total += 1000
                 else:
                     total += _estimate_tokens(item.get('text') or item.get('content') or item)

@@ -63,6 +63,7 @@
 		getCurrentDateTime,
 		getFormattedDate,
 		getFormattedTime,
+		getMediaCapability,
 		getUserPosition,
 		getUserTimezone,
 		getWeekday,
@@ -1105,6 +1106,8 @@
 
 	type ModelCapability =
 		| 'vision'
+		| 'audio_input'
+		| 'video_input'
 		| 'file_upload'
 		| 'web_search'
 		| 'image_generation'
@@ -1127,6 +1130,15 @@
 
 	let visionCapableModels = [];
 	$: visionCapableModels = getCapableModelIds(selectedModelIds, 'vision', modelCapabilitiesById);
+
+	const isNativeMedia = (contentType: string) => {
+		const capability = getMediaCapability(contentType);
+		return (
+			capability !== null &&
+			selectedModelIds.length > 0 &&
+			selectedModelIds.every((id) => modelCapabilitiesById[id]?.[capability])
+		);
+	};
 
 	let fileUploadCapableModels = [];
 	$: fileUploadCapableModels = getCapableModelIds(
@@ -1527,8 +1539,8 @@
 			fileItem.session_id = sessionId;
 			fileItem.name = uploadedFile.path.split('/').pop() || fileItem.name;
 			fileItem.path = uploadedFile.path;
-			// An image keeps pointing at its Open WebUI copy.
-			if (!isRasterImageContentType(fileItem.content_type)) {
+			// An image, recording or video keeps pointing at its Open WebUI copy.
+			if (!fileItem.content_type) {
 				fileItem.id = uploadedFile.path;
 				fileItem.url = uploadedFile.path;
 				fileItem.file = uploadedFile;
@@ -1668,15 +1680,15 @@
 			fileItem.type = 'filesystem';
 			fileItem.upload = file;
 			fileItem.machine_id = $selectedMachineId;
-			// Images are also saved to Open WebUI, which shows them, edits them and sends them to the model.
-			if (isRasterImageContentType(file.type)) {
+			// Images, and media the models take as is, are also saved to Open WebUI, which sends them to the model.
+			if (isRasterImageContentType(file.type) || isNativeMedia(file.type)) {
 				try {
-					const uploadedImage = await uploadFile(localStorage.token, file, null, false);
-					if (!uploadedImage) throw new Error($i18n.t('Failed to upload file.'));
-					fileItem.id = uploadedImage.id;
-					fileItem.url = uploadedImage.id;
-					fileItem.file = uploadedImage;
-					fileItem.content_type = uploadedImage.meta?.content_type || file.type;
+					const uploadedMedia = await uploadFile(localStorage.token, file, null, false);
+					if (!uploadedMedia) throw new Error($i18n.t('Failed to upload file.'));
+					fileItem.id = uploadedMedia.id;
+					fileItem.url = uploadedMedia.id;
+					fileItem.file = uploadedMedia;
+					fileItem.content_type = uploadedMedia.meta?.content_type || file.type;
 				} catch (error) {
 					toast.error(`${error}`);
 					files = files.filter((item) => item?.itemId !== tempItemId);
@@ -1711,7 +1723,13 @@
 				}
 
 				// During the file upload, file content is automatically extracted.
-				const uploadedFile = await uploadFile(localStorage.token, file, metadata, process);
+				// Media every selected model takes as is needs no transcript.
+				const uploadedFile = await uploadFile(
+					localStorage.token,
+					file,
+					metadata,
+					process && !isNativeMedia(file.type)
+				);
 
 				if (uploadedFile) {
 					console.log('File upload completed:', {
@@ -1725,7 +1743,8 @@
 						toast.warning(uploadedFile.error);
 					}
 
-					fileItem.status = 'uploaded';
+					fileItem.status = uploadedFile.error ? 'error' : 'uploaded';
+					fileItem.error = uploadedFile.error ?? '';
 					fileItem.file = uploadedFile;
 					fileItem.id = uploadedFile.id;
 					fileItem.collection_name =

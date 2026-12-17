@@ -405,6 +405,11 @@ class UserUpdateForm(BaseModel):
     profile_image_url: str | None = None
     password: str | None = None
 
+    @field_validator('email')
+    @classmethod
+    def strip_email(cls, value: str | None) -> str | None:
+        return value.strip() if value is not None else None
+
     @field_validator('profile_image_url', mode='before')
     @classmethod
     def check_profile_image_url(cls, v: str | None) -> str | None:
@@ -950,6 +955,9 @@ class UsersTable:
             from open_webui.models.folder_views import FolderViewState
 
             await session.execute(delete(FolderViewState).where(FolderViewState.user_id == id))
+            from open_webui.models.pins import ResourcePin
+
+            await session.execute(delete(ResourcePin).where(ResourcePin.user_id == id))
             from open_webui.models.access_grants import AccessGrant
 
             await session.execute(delete(AccessGrant).filter_by(principal_type='user', principal_id=id))

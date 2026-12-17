@@ -5,6 +5,7 @@ import base64
 import copy
 import hashlib
 import inspect
+import json
 import logging
 import ntpath
 import os
@@ -16,9 +17,11 @@ from typing import (
     Any,
     Awaitable,
     Callable,
+    Literal,
     Optional,
     Type,
     get_args,
+    get_origin,
     get_type_hints,
 )
 from urllib.parse import quote, urlencode
@@ -105,6 +108,8 @@ from open_webui.tools.builtin import (
     manage_note,
     search_canvases,
     manage_canvas,
+    search_artifacts,
+    manage_artifact,
     write_todos,
 )
 from open_webui.tools.visualizations import DEFAULT_VISUALIZATION_PROMPT_TEMPLATE
@@ -381,6 +386,68 @@ async def connect_mcp_server(
         raise
 
 
+async def find_tool(request, user, path: str, extra_params: dict, builtins: dict) -> tuple[dict | None, dict | None]:
+    """The tool "namespace.name" means for this user, and an MCP tool's own definition.
+
+    Automations and artifacts save what this returns, so they later reach that tool and nothing else.
+    """
+    # A namespace may itself contain dots, so try each split, shortest namespace first.
+    parts = path.split('.')
+    for i in range(1, len(parts)):
+        namespace, name = '.'.join(parts[:i]), '.'.join(parts[i:])
+        source = definition = None
+        if namespace == 'builtin':
+            source = {'type': 'builtin'} if name in builtins else None
+        elif name in await get_tools(request, [namespace], user, extra_params):
+            source = {'type': 'tool', 'tool_id': namespace}
+        elif connected := await connect_mcp_server(request, namespace, user, extra_params):
+            client, _specs, _instructions = connected
+            if name in client.tool_definitions:
+                source = {'type': 'mcp', 'server_id': namespace}
+                definition = client.tool_definitions[name]
+            await client.disconnect()
+        if source:
+            return {'namespace': namespace, 'name': name, 'source': {**source, 'name': name}}, definition
+    return None, None
+
+
+async def call_tool_source(request, user, source: dict, arguments: dict, extra_params: dict, builtins: dict):
+    """Call a tool saved by `find_tool`, as this user. Returns JSON values."""
+    name = source['name']
+    if source['type'] == 'mcp':
+        connected = await connect_mcp_server(request, source['server_id'], user, extra_params)
+        if not connected:
+            raise ValueError(f'MCP server {source["server_id"]} is not available.')
+        client, _specs, _instructions = connected
+        try:
+            raw = await client.call_tool_raw(name, arguments)
+        finally:
+            await client.disconnect()
+        texts = [item['text'] for item in raw.get('content', []) if item.get('type') == 'text']
+        if raw.get('isError'):
+            raise ValueError('\n'.join(texts) or 'The MCP tool returned an error.')
+        if raw.get('structuredContent') is not None:
+            return raw['structuredContent']
+        result = '\n'.join(texts)
+    else:
+        tools = (
+            builtins
+            if source['type'] == 'builtin'
+            else await get_tools(request, [source['tool_id']], user, extra_params)
+        )
+        if not tools or name not in tools:
+            namespace = source.get('tool_id', 'builtin')
+            raise ValueError(f'Tool "{namespace}.{name}" is not available.')
+        result = await tools[name]['callable'](**arguments)
+        result = result[0] if isinstance(result, tuple) else result
+    if isinstance(result, str):
+        try:
+            return json.loads(result)
+        except ValueError:
+            return result
+    return json.loads(json.dumps(result, default=str))
+
+
 # Let no function be called without need, and let what
 # it yields justify the cost of running it.
 async def get_async_tool_function_and_apply_extra_params(
@@ -396,11 +463,20 @@ async def get_async_tool_function_and_apply_extra_params(
         sig, type_hints = function_introspection
 
     def coerce_kwargs(kwargs):
+        # Automations and artifacts pass their arguments straight here; they can't set what we inject, like __user__.
+        kwargs = {
+            name: value for name, value in kwargs.items() if not (name.startswith('__') and name in sig.parameters)
+        }
         for name, value in kwargs.items():
-            if name not in sig.parameters or value is None:
+            if name not in sig.parameters:
                 continue
 
             annotation = type_hints.get(name, sig.parameters[name].annotation)
+            if get_origin(annotation) is Literal and value not in get_args(annotation):
+                raise ValueError(f'{name} must be one of: {", ".join(map(str, get_args(annotation)))}')
+            if value is None:
+                continue
+
             args = set(get_args(annotation))
             if isinstance(value, str) and (annotation is int or args == {int, type(None)}):
                 kwargs[name] = int(value)
@@ -829,6 +905,7 @@ async def get_builtin_tools(
         'automations.enable',
         'tasks.enable',
         'canvas.enable',
+        'artifacts.enable',
         'folders.enable',
         'calendar.enable',
         'ui.enable_user_webhooks',
@@ -1068,6 +1145,14 @@ async def get_builtin_tools(
     # Canvas tools - find, read and draw on canvases
     if is_builtin_tool_enabled('canvas') and config.get('canvas.enable') and await has_user_permission('canvas'):
         builtin_functions.extend([search_canvases, manage_canvas])
+
+    # Artifact tools - find, build and edit saved pages
+    if (
+        is_builtin_tool_enabled('artifacts')
+        and config.get('artifacts.enable')
+        and await has_user_permission('artifacts')
+    ):
+        builtin_functions.extend([search_artifacts, manage_artifact])
 
     # Channels tools - search channels and messages
     if is_builtin_tool_enabled('channels') and config.get('channels.enable') and await has_user_permission('channels'):

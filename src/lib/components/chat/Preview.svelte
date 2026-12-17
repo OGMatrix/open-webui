@@ -4,7 +4,14 @@
 	import type { Readable } from 'svelte/store';
 	const i18n: any = getContext('i18n');
 
-	import { config, settings } from '$lib/stores';
+	import type { AppLayoutContext } from '$lib/types';
+	import { goto } from '$app/navigation';
+	import { createArtifact } from '$lib/apis/artifacts';
+	import { getChatById } from '$lib/apis/chats';
+	import { canUseArtifacts, config, folders, settings, user } from '$lib/stores';
+	import { refreshFolderChatLists } from '$lib/stores/chatList';
+	import type { FolderDetails } from '$lib/stores/folderStates';
+	import { isSavedChatId } from '$lib/utils/chatId';
 	import { copyToClipboard } from '$lib/utils';
 	import { injectCsp } from '$lib/utils/csp';
 
@@ -13,7 +20,7 @@
 	import SvgPanZoom from '../common/SVGPanZoom.svelte';
 
 	export let overlay = false;
-	export let artifacts: Readable<{ type: string; content: string }[]>;
+	export let previews: Readable<{ type: string; content: string }[]>;
 	/** The code block to show; a new object selects it again. */
 	export let selection: { code: string } | null = null;
 	export let chatId = '';
@@ -28,7 +35,7 @@
 		else if (selectedContentIdx > next.length - 1) selectedContentIdx = next.length - 1;
 		return next;
 	};
-	$: contents = updateContents($artifacts ?? []);
+	$: contents = updateContents($previews ?? []);
 	$: if (selection && selection !== appliedSelection && contents.length > 0) {
 		appliedSelection = selection;
 		const codeIdx = contents.findIndex((content) => content.content.includes(selection.code));
@@ -86,7 +93,39 @@
 		}
 	};
 
-	const downloadArtifact = () => {
+	// A preview lives only in its chat. Saved, it has its own page, versions and data.
+	const appLayout = getContext<AppLayoutContext | undefined>('appLayout');
+	let saving = false;
+	const saveArtifact = async () => {
+		if (saving) return;
+		saving = true;
+		const { content } = contents[selectedContentIdx];
+		const title = new DOMParser().parseFromString(content, 'text/html').title.trim();
+		try {
+			// It joins the chat's folder, when the user may add to it.
+			const chat = isSavedChatId(chatId)
+				? await getChatById(localStorage.token, chatId).catch(() => null)
+				: null;
+			const folder = ($folders as FolderDetails[]).find(
+				(item) => item.id === chat?.folder_id && (item.user_id === $user?.id || item.write_access)
+			);
+			const artifact = await createArtifact(localStorage.token, {
+				title: title || $i18n.t('Untitled artifact'),
+				operations: [{ op: 'put', path: 'index.html', content: content.trim() }],
+				folder_id: folder?.id
+			});
+			if (folder) void refreshFolderChatLists(folder.id);
+			const href = `/artifacts/${artifact.id}`;
+			if (appLayout?.openPageTab) appLayout.openPageTab({ href, label: artifact.title });
+			else goto(href);
+		} catch (e) {
+			toast.error(`${e}`);
+		} finally {
+			saving = false;
+		}
+	};
+
+	const downloadPreview = () => {
 		const isSvg = contents[selectedContentIdx].type === 'svg';
 		const blob = new Blob([contents[selectedContentIdx].content], {
 			type: isSvg ? 'image/svg+xml' : 'text/html'
@@ -94,7 +133,7 @@
 		const url = URL.createObjectURL(blob);
 		const a = document.createElement('a');
 		a.href = url;
-		a.download = `artifact-${chatId}-${selectedContentIdx}.${isSvg ? 'svg' : 'html'}`;
+		a.download = `preview-${chatId}-${selectedContentIdx}.${isSvg ? 'svg' : 'html'}`;
 		document.body.appendChild(a);
 		a.click();
 		document.body.removeChild(a);
@@ -114,7 +153,7 @@
 						class="flex h-5 w-5 shrink-0 items-center justify-center rounded text-base-400 transition-colors duration-100 hover:text-base-600 disabled:text-base-200 dark:text-base-500 dark:hover:text-base-300 dark:disabled:text-base-700"
 						on:click={() => navigateContent('prev')}
 						disabled={selectedContentIdx === 0}
-						><Icon name="chevron-left" size={11} strokeWidth={1.5} /></button
+						><Icon name="chevron-left" class="size-2.75" strokeWidth={1.5} /></button
 					>
 					<span class="truncate text-xs text-base-500 dark:text-base-400">
 						{$i18n.t('Version {{selectedVersion}} of {{totalVersions}}', {
@@ -127,10 +166,18 @@
 						class="flex h-5 w-5 shrink-0 items-center justify-center rounded text-base-400 transition-colors duration-100 hover:text-base-600 disabled:text-base-200 dark:text-base-500 dark:hover:text-base-300 dark:disabled:text-base-700"
 						on:click={() => navigateContent('next')}
 						disabled={selectedContentIdx === contents.length - 1}
-						><Icon name="chevron-right" size={11} strokeWidth={1.5} /></button
+						><Icon name="chevron-right" class="size-2.75" strokeWidth={1.5} /></button
 					>
 				</div>
 				<div class="flex shrink-0 items-center gap-0.5">
+					{#if $canUseArtifacts && contents[selectedContentIdx].type === 'iframe'}
+						<button
+							type="button"
+							class="px-1 text-xs text-base-400 transition-colors duration-100 hover:text-base-600 disabled:opacity-50 dark:text-base-500 dark:hover:text-base-300"
+							disabled={saving}
+							on:click={saveArtifact}>{$i18n.t('Save')}</button
+						>
+					{/if}
 					<Tooltip content={copied ? $i18n.t('Copied') : $i18n.t('Copy')}>
 						<button
 							aria-label={copied ? $i18n.t('Copied') : $i18n.t('Copy')}
@@ -141,15 +188,16 @@
 								setTimeout(() => {
 									copied = false;
 								}, 2000);
-							}}><Icon name={copied ? 'check' : 'copy'} size={11} strokeWidth={1.4} /></button
+							}}
+							><Icon name={copied ? 'check' : 'copy'} class="size-2.75" strokeWidth={1.4} /></button
 						>
 					</Tooltip>
 					<Tooltip content={$i18n.t('Download')}>
 						<button
 							aria-label={$i18n.t('Download')}
 							class="flex h-5 w-5 items-center justify-center rounded text-base-400 transition-colors duration-100 hover:text-base-600 dark:text-base-500 dark:hover:text-base-300"
-							on:click={downloadArtifact}
-							><Icon name="download" size={11} strokeWidth={1.4} /></button
+							on:click={downloadPreview}
+							><Icon name="download" class="size-2.75" strokeWidth={1.4} /></button
 						>
 					</Tooltip>
 					{#if contents[selectedContentIdx].type === 'iframe'}
@@ -157,7 +205,8 @@
 							<button
 								aria-label={$i18n.t('Open in full screen')}
 								class="flex h-5 w-5 items-center justify-center rounded text-base-400 transition-colors duration-100 hover:text-base-600 dark:text-base-500 dark:hover:text-base-300"
-								on:click={showFullScreen}><Icon name="expand" size={11} strokeWidth={1.4} /></button
+								on:click={showFullScreen}
+								><Icon name="expand" class="size-2.75" strokeWidth={1.4} /></button
 							>
 						</Tooltip>
 					{/if}

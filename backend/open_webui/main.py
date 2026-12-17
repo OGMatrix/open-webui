@@ -161,6 +161,7 @@ from open_webui.routers import (
     activity,
     apps,
     analytics,
+    artifacts,
     audio,
     auths,
     automations,
@@ -186,6 +187,7 @@ from open_webui.routers import (
     notifications,
     ollama,
     openai,
+    pins,
     pipelines,
     prompts,
     retrieval,
@@ -278,6 +280,7 @@ from open_webui.utils.middleware import (
     process_chat_payload,
     process_chat_response,
     publish_chat_failed_event,
+    route_chat_model,
 )
 from open_webui.utils.misc import get_response_error_detail, merge_model_params
 from open_webui.utils.model_ids import strip_provider_model_prefix
@@ -288,7 +291,7 @@ from open_webui.utils.models import (
     get_filtered_models,
 )
 from open_webui.routers.openai import get_tether_model, get_tether_models
-from open_webui.utils.payload import apply_model_controls
+from open_webui.utils.payload import apply_chat_model_params
 from open_webui.utils.oauth import (
     OAuthClientInformationFull,
     OAuthClientManager,
@@ -818,6 +821,8 @@ app.include_router(chats.router, prefix='/api/v1/chats', tags=['chats'])
 app.include_router(comments.router, prefix='/api/v1/comments', tags=['comments'])
 app.include_router(notes.router, prefix='/api/v1/notes', tags=['notes'])
 app.include_router(canvases.router, prefix='/api/v1/canvases', tags=['canvases'])
+app.include_router(artifacts.router, prefix='/api/v1/artifacts', tags=['artifacts'])
+app.include_router(pins.router, prefix='/api/v1/pins', tags=['pins'])
 app.include_router(search.router, prefix='/api/v1/search', tags=['search'])
 
 
@@ -1205,22 +1210,16 @@ async def chat_completion(
         if tasks:
             tasks = {key: value and model_capabilities.get(key, True) for key, value in tasks.items()}
 
-        # Model params: global defaults as base, per-model overrides win
-        default_model_params = copy.deepcopy(await Config.get('models.default_params', {}) or {})
-        model_info_params = merge_model_params(
-            default_model_params,
-            model_info.params.model_dump() if model_info and model_info.params else {},
-        )
-        model_info_params.pop('model_controls', None)
+        default_params = await Config.get('models.default_params', {}) or {}
+        model_params = model_info.params.model_dump() if model_info and model_info.params else {}
         request_params = {key: value for key, value in (form_data.get('params') or {}).items() if value is not None}
+        form_data['params'] = request_params
         model_controls = request_params.pop('model_controls', {})
         if not isinstance(model_controls, dict):
             raise HTTPException(400, 'Model control options must be keyed by model.')
         model_controls = {} if form_data.get('automation_id') else model_controls
         if missing_base_model and model_controls.get(model_id):
             raise HTTPException(400, 'Model control options cannot be applied to the fallback model.')
-        if model_info_params or request_params:
-            form_data['params'] = merge_model_params(model_info_params, request_params)
 
         # Check base model existence for custom models
         if missing_base_model:
@@ -1229,30 +1228,6 @@ async def chat_completion(
             # Update model and form_data so routing uses the fallback model's type
             model = fallback_model
             form_data['model'] = fallback_model['id']
-
-        # Chat Params
-        stream_delta_chunk_size = form_data.get('params', {}).get('stream_delta_chunk_size')
-        reasoning_tags = form_data.get('params', {}).get('reasoning_tags')
-        compact_token_threshold = form_data.get('params', {}).get('compact_token_threshold')
-        # Already merged across the defaults, the model's own params and this request.
-        replay_reasoning = form_data.get('params', {}).get('replay_reasoning')
-
-        # Model Params
-        if model_info_params.get('stream_response') is not None:
-            form_data['stream'] = model_info_params.get('stream_response')
-
-        # Providers only report token counts when asked, so ask on every caller's behalf.
-        if form_data.get('stream') and model_capabilities.get('usage'):
-            form_data['stream_options'] = {**(form_data.get('stream_options') or {}), 'include_usage': True}
-
-        if model_info_params.get('stream_delta_chunk_size'):
-            stream_delta_chunk_size = model_info_params.get('stream_delta_chunk_size')
-
-        if model_info_params.get('reasoning_tags') is not None:
-            reasoning_tags = model_info_params.get('reasoning_tags')
-
-        if model_info_params.get('compact_token_threshold') is not None:
-            compact_token_threshold = model_info_params.get('compact_token_threshold')
 
         # parent_id signals intent:
         #   null   → new chat (root message, no parent)
@@ -1296,8 +1271,9 @@ async def chat_completion(
         automation_id = form_data.pop('automation_id', None)
         from open_webui.utils.tool_permissions import resolve_tool_approval_mode
 
+        # A route must not change the tool permissions chosen for this chat.
         tool_approval_mode = await resolve_tool_approval_mode(
-            form_data.get('params', {}).get('tool_approval_mode'),
+            {**default_params, **model_params, **request_params}.get('tool_approval_mode'),
             is_channel_chat=chat_id.startswith('channel:'),
         )
         approval_resume = getattr(request.state, 'tool_approval_resume', None)
@@ -1337,21 +1313,6 @@ async def chat_completion(
                     'tool_approval_mode': tool_approval_mode,
                 },
                 'chat_variables': copy.deepcopy(chat_variables),
-            },
-            'model': model,
-            'params': {
-                **form_data.get('params', {}),
-                'stream_delta_chunk_size': stream_delta_chunk_size,
-                'reasoning_tags': reasoning_tags,
-                'compact_token_threshold': compact_token_threshold,
-                'function_calling': (
-                    form_data.get('params', {}).get('function_calling')
-                    or model_info_params.get('function_calling')
-                    or 'native'
-                ),
-                'tool_approval_mode': tool_approval_mode,
-                'replay_reasoning': replay_reasoning,
-                'model_controls': model_controls,
             },
         }
 
@@ -1722,17 +1683,38 @@ async def chat_completion(
         error_detail = None
         try:
             try:
-                target = (
-                    model_info if form_data['model'] == model_id else await Models.get_model_by_id(form_data['model'])
-                )
-                controls = target.params.model_dump().get('model_controls', {}) if target else {}
+                routed = model.get('owned_by') == 'router'
+                if routed:
+                    model = await route_chat_model(request, form_data, user, metadata, model)
+
+                target_params = model_params
+                capabilities = model_capabilities
+                if form_data['model'] != model_id:
+                    target = await Models.get_model_by_id(form_data['model'])
+                    target_params = target.params.model_dump() if target and target.params else {}
+
+                controls = target_params.get('model_controls', {})
                 if model.get('agent'):
                     controls = model.get('info', {}).get('params', {}).get('model_controls', {})
-                form_data['params'] = apply_model_controls(
-                    copy.deepcopy(form_data.get('params') or {}),
-                    controls,
-                    model_controls.get(form_data['model'], {}),
-                )
+
+                # A fallback replaces only the missing base, keeping the requested preset.
+                if routed or metadata['model_id'] != model_id:
+                    capabilities = ((model.get('info') or {}).get('meta') or {}).get('capabilities') or {}
+                    if tasks:
+                        tasks = {key: value and capabilities.get(key, True) for key, value in tasks.items()}
+                else:
+                    target_params = model_params
+
+                preset = merge_model_params(default_params, target_params)
+                metadata['model'] = model
+                metadata['params'] = {
+                    **apply_chat_model_params(form_data, preset, controls, model_controls.get(form_data['model'], {})),
+                    'tool_approval_mode': tool_approval_mode,
+                    'model_controls': model_controls,
+                }
+                if form_data.get('stream') and capabilities.get('usage'):
+                    form_data['stream_options'] = {**(form_data.get('stream_options') or {}), 'include_usage': True}
+
                 ctx = None
                 if is_new_chat:
                     await initialize_machine_directory(
@@ -1761,7 +1743,7 @@ async def chat_completion(
                 if paused:
                     return {'status': True, 'chat_id': metadata.get('chat_id'), 'paused': True}
                 # Titled after routing, on the model the router picked.
-                if is_new_chat and tasks and TASKS.TITLE_GENERATION in tasks and model.get('owned_by') == 'router':
+                if is_new_chat and tasks and TASKS.TITLE_GENERATION in tasks and routed:
                     title_tasks = {TASKS.TITLE_GENERATION: tasks.pop(TASKS.TITLE_GENERATION)}
                     title_ctx = await build_chat_response_context(
                         request, form_data, user, model, metadata, title_tasks, []
@@ -2437,6 +2419,7 @@ async def get_app_config(request: Request):
         'teams.enable',
         'tasks.enable',
         'canvas.enable',
+        'artifacts.enable',
         'apps.enable',
         'calendar.enable',
         'calendar.subscriptions.enable',
@@ -2562,6 +2545,7 @@ async def get_app_config(request: Request):
                     'enable_teams': config.get('teams.enable'),
                     'enable_tasks': config.get('tasks.enable'),
                     'enable_canvas': config.get('canvas.enable'),
+                    'enable_artifacts': config.get('artifacts.enable'),
                     'enable_encrypted_channels': config.get('channels.encryption.enable'),
                     'enable_apps': config.get('apps.enable'),
                     'enable_calendar': config.get('calendar.enable'),

@@ -112,6 +112,9 @@
 	/** Whether the list lets one folder be placed beside another, e.g. within the same group.
 	 * @type {(id: string, targetId: string) => boolean} */
 	export let canReorder = () => true;
+	/** Puts a folder in a section, or in none; null while sections are hidden.
+	 * @type {((id: string, sectionId?: string) => Promise<void>) | null} */
+	export let onSection = null;
 	export let onFolderUnreadCounts = () => {};
 
 	let folderElement;
@@ -221,7 +224,31 @@
 		void refreshFolderChatLists();
 	};
 
-	$: isWritable = !folders[folderId]?.shared || folders[folderId]?.permission === 'write';
+	/** The row is drawn again where the folder lands, which drops the focus. */
+	const focusMovedFolder = async () => {
+		await refreshFolderChatLists(null);
+		await tick();
+		if (document.activeElement === document.body) {
+			document.getElementById(`folder-${folderId}-expand-button`)?.focus();
+		}
+	};
+
+	const moveHandler = async (parentId) => {
+		const res = await updateFolderParentIdById(localStorage.token, folderId, parentId).catch(
+			(error) => {
+				toast.error(`${error}`);
+				return null;
+			}
+		);
+
+		if (res) {
+			updateFolderDetails(folderId, res);
+			dispatch('update');
+			await focusMovedFolder();
+		}
+	};
+
+	$: isWritable = !folders[folderId]?.shared || folders[folderId]?.write_access;
 
 	/** A shared folder shown at the top level, the only kind of shared folder that moves
 	 * @param {string | null} id */
@@ -1036,54 +1063,61 @@
 					{/if}
 				</div>
 
-				{#if isWritable}
-					<div
-						class="absolute z-10 end-2 hover-reveal pointer-coarse:opacity-100! pointer-coarse:pointer-events-auto! self-center flex items-center dark:text-base-300"
-						role="presentation"
-						on:pointerdown={() => (openPreview = false)}
+				<div
+					class="absolute z-10 end-2 hover-reveal pointer-coarse:opacity-100! pointer-coarse:pointer-events-auto! self-center flex items-center dark:text-base-300"
+					role="presentation"
+					on:pointerdown={() => (openPreview = false)}
+				>
+					<FolderMenu
+						{folderId}
+						readOnly={!isWritable}
+						onNewChat={async () => {
+							if ($selectedFolder?.id !== folderId) await openFolderHandler();
+							if ($page.params.folderId === folderId || $selectedFolder?.id === folderId)
+								chatTabRequest.set({ folderId });
+							if ($mobile) showSidebar.set(false);
+						}}
+						onNewNote={($config?.features?.enable_notes ?? false) &&
+						($user?.role === 'admin' || ($user?.permissions?.features?.notes ?? true))
+							? newNoteHandler
+							: null}
+						onEdit={() => {
+							showFolderModal = true;
+						}}
+						onDelete={() => {
+							// Closing a directory is not a reason to lose its chats.
+							deleteFolderContents = !hasDirectory(Object.values(folders), folderId);
+							showDeleteConfirm = true;
+						}}
+						onExport={() => {
+							exportHandler();
+						}}
+						onCreateSubFolder={() => {
+							createSubFolderParentId = folderId;
+							showCreateSubFolderModal = true;
+						}}
+						onMarkAllRead={markAllReadHandler}
+						onShare={$user?.role === 'admin' ||
+						(folders[folderId]?.user_id === $user?.id && $user?.permissions?.sharing?.folders)
+							? () => (showShareModal = true)
+							: null}
+						onMove={folders[folderId]?.shared ? null : moveHandler}
+						onSection={onSection && (!folders[folderId]?.shared || isSharedRoot(folderId))
+							? async (sectionId) => {
+									await onSection(folderId, sectionId);
+									await focusMovedFolder();
+								}
+							: null}
 					>
-						<FolderMenu
-							onNewChat={async () => {
-								if ($selectedFolder?.id !== folderId) await openFolderHandler();
-								if ($page.params.folderId === folderId || $selectedFolder?.id === folderId)
-									chatTabRequest.set({ folderId });
-								if ($mobile) showSidebar.set(false);
-							}}
-							onNewNote={($config?.features?.enable_notes ?? false) &&
-							($user?.role === 'admin' || ($user?.permissions?.features?.notes ?? true))
-								? newNoteHandler
-								: null}
-							onEdit={() => {
-								showFolderModal = true;
-							}}
-							onDelete={() => {
-								// Closing a directory is not a reason to lose its chats.
-								deleteFolderContents = !hasDirectory(Object.values(folders), folderId);
-								showDeleteConfirm = true;
-							}}
-							onExport={() => {
-								exportHandler();
-							}}
-							onCreateSubFolder={() => {
-								createSubFolderParentId = folderId;
-								showCreateSubFolderModal = true;
-							}}
-							onMarkAllRead={markAllReadHandler}
-							onShare={$user?.role === 'admin' ||
-							(folders[folderId]?.user_id === $user?.id && $user?.permissions?.sharing?.folders)
-								? () => (showShareModal = true)
-								: null}
+						<div
+							class="flex {($settings?.highContrastMode ?? false)
+								? 'size-6'
+								: 'size-5'} items-center justify-center self-center dark:hover:text-base-0 transition m-0 touch-auto"
 						>
-							<div
-								class="flex {($settings?.highContrastMode ?? false)
-									? 'size-6'
-									: 'size-5'} items-center justify-center self-center dark:hover:text-base-0 transition m-0 touch-auto"
-							>
-								<MoreHorizontal className="size-3.5" strokeWidth="2" />
-							</div>
-						</FolderMenu>
-					</div>
-				{/if}
+							<MoreHorizontal className="size-3.5" strokeWidth="2" />
+						</div>
+					</FolderMenu>
+				</div>
 			</div>
 		</div>
 
@@ -1111,6 +1145,7 @@
 										{onItemMove}
 										{onReorder}
 										{canReorder}
+										{onSection}
 										{onDelete}
 										{onFolderUnreadCounts}
 										on:import={(e) => {
@@ -1161,9 +1196,7 @@
 										pendingApproval={chat.pending_approval ?? false}
 										ownerName={chat.owner_name ?? null}
 										participants={chat.participants ?? []}
-										ownerUserId={folders[folderId]?.showOwnerInfo ||
-										folders[folderId]?.shared ||
-										chat.user_id !== $user?.id
+										ownerUserId={folders[folderId]?.owner_name || chat.user_id !== $user?.id
 											? chat.user_id
 											: null}
 										readonly={chat.user_id !== $user?.id}

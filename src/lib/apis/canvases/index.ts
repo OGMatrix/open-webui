@@ -155,6 +155,8 @@ export type CanvasQuery = {
 	view_option?: string;
 	permission?: string;
 	owner_ids?: string[];
+	// 'none' means in no folder.
+	folder_id?: string;
 	order_by?: 'name' | 'updated_at' | 'created_at';
 	direction?: 'asc' | 'desc';
 };
@@ -187,6 +189,9 @@ export const updateCanvasAccessGrants = (
 	id: string,
 	accessGrants: Canvas['access_grants']
 ) => request<Canvas>(token, `/${id}/access/update`, 'POST', { access_grants: accessGrants });
+
+export const updateCanvasFolderId = (token: string, id: string, folderId: string | null) =>
+	request<Canvas>(token, `/${id}/folder`, 'POST', { folder_id: folderId });
 
 export const deleteCanvasById = (token: string, id: string) =>
 	request<boolean>(token, `/${id}/delete`, 'DELETE');

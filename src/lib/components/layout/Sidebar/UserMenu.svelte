@@ -17,7 +17,11 @@
 		user,
 		config,
 		settings,
-		canUseCanvas
+		canUseArtifacts,
+		canUseAutomations,
+		canUseCalendar,
+		canUseCanvas,
+		canUseTasks
 	} from '$lib/stores';
 
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
@@ -331,7 +335,7 @@
 				</div>
 			{/if}
 
-			{#if (($config?.features?.enable_notes ?? false) && ($user?.role === 'admin' || ($user?.permissions?.features?.notes ?? true))) || $canUseCanvas}
+			{#if (($config?.features?.enable_notes ?? false) && ($user?.role === 'admin' || ($user?.permissions?.features?.notes ?? true))) || $canUseCanvas || $canUseArtifacts}
 				<div
 					class="user-menu-row flex items-center w-full rounded-xl hover:bg-base-50/60 dark:hover:bg-base-800/60 transition-colors"
 				>
@@ -384,7 +388,7 @@
 				</div>
 			{/if}
 
-			{#if $config?.features?.enable_calendar && ($user?.role === 'admin' || $user?.permissions?.features?.calendar)}
+			{#if $canUseCalendar}
 				<div
 					class="user-menu-row flex items-center w-full rounded-xl hover:bg-base-50/60 dark:hover:bg-base-800/60 transition-colors"
 				>
@@ -437,7 +441,7 @@
 				</div>
 			{/if}
 
-			{#if $config?.features?.enable_automations && ($user?.role === 'admin' || $user?.permissions?.features?.automations)}
+			{#if $canUseAutomations}
 				<div
 					class="user-menu-row flex items-center w-full rounded-xl hover:bg-base-50/60 dark:hover:bg-base-800/60 transition-colors"
 				>
@@ -490,7 +494,7 @@
 				</div>
 			{/if}
 
-			{#if $config?.features?.enable_tasks && ($config?.features?.enable_folders ?? true) && ($user?.role === 'admin' || ($user?.permissions?.features?.folders ?? true))}
+			{#if $canUseTasks}
 				<div
 					class="user-menu-row flex items-center w-full rounded-xl hover:bg-base-50/60 dark:hover:bg-base-800/60 transition-colors"
 				>

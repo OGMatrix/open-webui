@@ -3,9 +3,14 @@
 	import { onDestroy, onMount, tick, getContext } from 'svelte';
 
 	import { decodeString } from '$lib/utils';
-	import { getNoteList, searchNotes } from '$lib/apis/notes';
+	import { canUseArtifacts, canUseCanvas, canUseNotes } from '$lib/stores';
+	import { searchArtifacts } from '$lib/apis/artifacts';
+	import { searchCanvases } from '$lib/apis/canvases';
+	import { searchNotes } from '$lib/apis/notes';
 
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
+	import Canvas from '$lib/components/icons/Canvas.svelte';
+	import Cube from '$lib/components/icons/Cube.svelte';
 	import PageEdit from '$lib/components/icons/PageEdit.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import Loader from '$lib/components/common/Loader.svelte';
@@ -17,7 +22,12 @@
 
 	let loaded = false;
 
-	let items = [];
+	let items: {
+		id: string;
+		type: 'note' | 'canvas' | 'artifact';
+		name: string;
+		updated_at: number;
+	}[] = [];
 	let selectedIdx = 0;
 	let query = '';
 
@@ -61,38 +71,30 @@
 
 	const getItemsPage = async (activeRequestId = requestId) => {
 		itemsLoading = true;
-		const res = query.trim()
-			? await searchNotes(localStorage.token, query.trim(), null, 'read', null, page).catch(
-					() => null
-				)
-			: await getNoteList(localStorage.token, page).catch(() => {
-					return [];
-				});
-		if (activeRequestId !== requestId) return res;
+		const [notes, canvases, artifacts] = await Promise.all([
+			$canUseNotes
+				? searchNotes(localStorage.token, query.trim(), null, 'read', null, page).catch(() => null)
+				: null,
+			$canUseCanvas
+				? searchCanvases(localStorage.token, { query: query.trim(), page }).catch(() => null)
+				: null,
+			$canUseArtifacts
+				? searchArtifacts(localStorage.token, { query: query.trim(), page }).catch(() => null)
+				: null
+		]);
+		if (activeRequestId !== requestId) return;
 
-		const pageItems = query.trim() ? (res?.items ?? []) : (res ?? []);
+		const pageItems = [
+			...(notes?.items ?? []).map((note) => ({ ...note, type: 'note' })),
+			...(canvases?.items ?? []).map((canvas) => ({ ...canvas, type: 'canvas' })),
+			...(artifacts?.items ?? []).map((artifact) => ({ ...artifact, type: 'artifact' }))
+		].map(({ id, type, title, updated_at }) => ({ id, type, name: title, updated_at }));
 
-		if ((pageItems ?? []).length === 0) {
-			allItemsLoaded = true;
-		} else {
-			allItemsLoaded = false;
-		}
-
-		items = [
-			...items,
-			...pageItems.map((note) => {
-				return {
-					...note,
-					type: 'note',
-					name: note.title
-				};
-			})
-		];
+		allItemsLoaded = pageItems.length === 0;
+		items = [...items, ...pageItems].sort((a, b) => b.updated_at - a.updated_at);
 
 		itemsLoading = false;
-		resultsMessage = query.trim() && items.length === 0 ? $i18n.t('No notes found') : '';
-
-		return res;
+		resultsMessage = query.trim() && items.length === 0 ? $i18n.t('No results found') : '';
 	};
 
 	onMount(async () => {
@@ -111,7 +113,7 @@
 {#if loaded}
 	<div class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-hidden">
 		<div class="sr-only" aria-live="polite" aria-atomic="true">{resultsMessage}</div>
-		<SearchInput bind:value={query} placeholder={$i18n.t('Search Notes')} />
+		<SearchInput bind:value={query} placeholder={$i18n.t('Search Library')} />
 
 		<div class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden scrollbar-thin">
 			{#if items.length === 0 && itemsLoading}
@@ -119,7 +121,7 @@
 					<Spinner />
 				</div>
 			{:else if items.length === 0}
-				<div class="text-center text-xs text-base-500 py-3">{$i18n.t('No notes found')}</div>
+				<div class="text-center text-xs text-base-500 py-3">{$i18n.t('No results found')}</div>
 			{:else}
 				<div class="flex flex-col gap-0.5">
 					{#each items as item, idx}
@@ -143,8 +145,21 @@
 							data-selected={idx === selectedIdx}
 						>
 							<div class="text-base-1000 dark:text-base-100 flex items-center gap-1.5">
-								<Tooltip content={$i18n.t('Note')} placement="top">
-									<PageEdit className="size-3.5" />
+								<Tooltip
+									content={item.type === 'canvas'
+										? $i18n.t('Canvas')
+										: item.type === 'artifact'
+											? $i18n.t('Artifact')
+											: $i18n.t('Note')}
+									placement="top"
+								>
+									{#if item.type === 'canvas'}
+										<Canvas className="size-3.5" />
+									{:else if item.type === 'artifact'}
+										<Cube className="size-3.5" />
+									{:else}
+										<PageEdit className="size-3.5" />
+									{/if}
 								</Tooltip>
 
 								<Tooltip

@@ -68,6 +68,7 @@
 	import GeneratedTitle from '$lib/components/common/GeneratedTitle.svelte';
 	import ChatParticipants from '$lib/components/common/ChatParticipants.svelte';
 	import ChatIcon from './icons/Chat.svelte';
+	import ChatBubbleOval from '$lib/components/icons/ChatBubbleOval.svelte';
 	import MoreHorizontalIcon from './icons/MoreHorizontal.svelte';
 	import SparklesIcon from './icons/Sparkles.svelte';
 	import ArchiveBoxIcon from '$lib/components/icons/ArchiveBox.svelte';
@@ -113,6 +114,8 @@
 
 	export let selected = false;
 	export let shiftKey = false;
+	/** Shows a chat icon, for lists that mix chats with other items. */
+	export let showIcon = false;
 	export let readonly = false;
 	export let canMove = false;
 	export let canRename = false;
@@ -195,7 +198,8 @@
 		($pendingChatRequest && $pendingChatRequest.id === $page.params.id
 			? id === $page.params.id
 			: (id === $chatId && !$selectedFolder) || id === $activeChatTabId);
-	$: chatItemClass = ` w-full flex justify-between rounded-xl px-2 py-1.5 ${
+	// app.css insets chat rows further than other sidebar rows; beside those, start where they do.
+	$: chatItemClass = ` w-full flex justify-between rounded-xl px-2 py-1.5 ${showIcon ? 'ps-2!' : ''} ${
 		current || confirmEdit
 			? ($settings?.highContrastMode ?? false)
 				? 'bg-base-1000/[0.035] dark:bg-base-0/[0.06] selected'
@@ -355,7 +359,7 @@
 		const fallback = folderId
 			? 'sidebar-folders-button'
 			: $pinnedChats.some((chat) => chat.id === id)
-				? 'sidebar-pinned-chats-button'
+				? 'sidebar-pinned-button'
 				: 'sidebar-chats-button';
 		let target = removed
 			? neighbors.map((id) => document.getElementById(id)).find(Boolean)
@@ -422,7 +426,7 @@
 	};
 
 	const moveChatHandler = async (chatId, folderId) => {
-		if (chatId && folderId) {
+		if (chatId) {
 			const res = await updateChatFolderIdById(localStorage.token, chatId, folderId).catch(
 				(error) => {
 					toast.error(`${error}`);
@@ -642,9 +646,9 @@
 </script>
 
 {#snippet chatItemContent()}
-	{#if pendingApproval || active || unread}
-		<div class="shrink-0 self-center pe-2">
-			<div class="size-3 flex items-center justify-center">
+	{#if pendingApproval || active || unread || showIcon}
+		<div class="shrink-0 self-center {showIcon ? 'pe-2.5' : 'pe-2'}">
+			<div class="{showIcon ? 'size-3.5' : 'size-3'} flex items-center justify-center">
 				{#if pendingApproval}
 					<div
 						class="size-1.5 bg-yellow-500 rounded-full"
@@ -654,8 +658,10 @@
 					></div>
 				{:else if active}
 					<Spinner className="size-3" />
-				{:else}
+				{:else if unread}
 					<div class="size-1.5 bg-sky-500 rounded-full"></div>
+				{:else}
+					<ChatBubbleOval className="size-3.5" strokeWidth="1.5" />
 				{/if}
 			</div>
 		</div>
@@ -954,6 +960,7 @@
 						{readonly}
 						{archived}
 						chatId={id}
+						inFolder={!!folderId}
 						cloneChatHandler={() => {
 							cloneChatHandler(id);
 						}}

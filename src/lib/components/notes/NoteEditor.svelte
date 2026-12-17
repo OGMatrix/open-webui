@@ -23,7 +23,6 @@
 		socket,
 		user,
 		WEBUI_NAME,
-		pinnedNotes,
 		folders
 	} from '$lib/stores';
 	import CommentsPanel, {
@@ -63,6 +62,7 @@
 	import { uploadFile } from '$lib/apis/files';
 	import { generateOpenAIChatCompletion } from '$lib/apis/openai';
 
+	import { getNoteContentExtensions } from './extensions';
 	import { contentFiles, downloadNote } from './utils';
 	import NoteTabs from './NoteTabs.svelte';
 	import ChevronDown from '../icons/ChevronDown.svelte';
@@ -86,22 +86,16 @@
 		updateNoteFolderIdById,
 		updateNotePages,
 		updateNoteAccessGrants,
-		toggleNotePinnedStatusById,
-		getPinnedNoteList,
 		getNoteGraph,
 		getNoteTags,
 		type NoteGraph
 	} from '$lib/apis/notes';
 	import { deleteChatById } from '$lib/apis/chats';
 	import { refreshFolderChatLists } from '$lib/stores/chatList';
+	import { isPinned, pins, refreshPins, togglePin } from '$lib/stores/pins';
 
 	import RichTextInput from '../common/RichTextInput.svelte';
-	import BlockId from '../common/RichTextInput/BlockId';
-	import { NoteLink, NoteLinkSuggestion } from '../common/RichTextInput/NoteLink';
-	import NoteEmbed from '../common/RichTextInput/NoteEmbed';
-	import Callout from '../common/RichTextInput/Callout';
-	import { MathBlock, MathInline } from '../common/RichTextInput/Math';
-	import { FootnoteDefinition, FootnoteReference } from '../common/RichTextInput/Footnote';
+	import { NoteLinkSuggestion } from '../common/RichTextInput/NoteLink';
 	import Hashtag from '../common/RichTextInput/Hashtag';
 	import SuggestionList from '../common/RichTextInput/SuggestionList.svelte';
 	import { getSuggestionRenderer } from '../common/RichTextInput/suggestions';
@@ -466,25 +460,16 @@
 	}
 
 	const noteExtensions = [
-		BlockId,
-		NoteLink.configure({
+		...getNoteContentExtensions({
 			directory,
 			currentNoteId: () => note?.id ?? '',
+			i18n,
 			onOpen: openTarget,
 			onPreview: (target, element) => (previewTarget = { target, element })
-		}),
-		NoteEmbed.configure({
-			directory,
-			currentNoteId: () => note?.id ?? ''
 		}),
 		NoteLinkSuggestion.configure({
 			render: getSuggestionRenderer(SuggestionList, { i18n, load: linkItems })
 		}),
-		Callout.configure({ context: new Map([['i18n', i18n]]) }),
-		MathInline,
-		MathBlock,
-		FootnoteReference,
-		FootnoteDefinition,
 		Hashtag.configure({
 			onOpen: async (tag) => {
 				await flushActivePage();
@@ -841,7 +826,7 @@
 		if (!instance || instance.isDestroyed || !note?.id || note.id === focusedNoteId) return;
 		focusedNoteId = note.id;
 		if (note.write_access && !$mobile && document.activeElement === document.body)
-			instance.commands.focus('start', { scrollIntoView: false });
+			instance.view.focus();
 	};
 	let noteChatNoteId = '';
 	let noteChatLoading = false;
@@ -950,7 +935,7 @@
 		});
 
 		if (res) {
-			pinnedNotes.set(await getPinnedNoteList(localStorage.token).catch(() => []));
+			await refreshPins(localStorage.token);
 		}
 	};
 
@@ -1331,7 +1316,7 @@ ${content}
 			debounceTimeout = null;
 			$socket?.emit('note:leave', { note_id: id });
 			note = null;
-			pinnedNotes.set(await getPinnedNoteList(localStorage.token).catch(() => []));
+			await refreshPins(localStorage.token);
 			toast.success($i18n.t('Note deleted successfully'));
 			goto('/library/notes');
 		} else {
@@ -1798,12 +1783,8 @@ ${content}
 									onDelete={() => {
 										showDeleteConfirm = true;
 									}}
-									isPinned={$pinnedNotes.some((n) => n.id === note.id)}
-									onPin={async () => {
-										await toggleNotePinnedStatusById(localStorage.token, note.id);
-										note.is_pinned = !note.is_pinned;
-										pinnedNotes.set(await getPinnedNoteList(localStorage.token).catch(() => []));
-									}}
+									isPinned={isPinned($pins, 'note', note.id)}
+									onPin={() => togglePin(localStorage.token, 'note', note.id)}
 								>
 									<button
 										type="button"

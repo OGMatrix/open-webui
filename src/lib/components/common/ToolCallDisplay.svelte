@@ -16,7 +16,6 @@
 	import Modal from './Modal.svelte';
 	import Icon from '$lib/components/chat/FileNav/Icon.svelte';
 	import WrenchSolid from '../icons/WrenchSolid.svelte';
-	import CheckCircle from '../icons/CheckCircle.svelte';
 	import XMark from '../icons/XMark.svelte';
 	import Image from './Image.svelte';
 	import ToolValue from './ToolCallDisplay/ToolValue.svelte';
@@ -42,6 +41,7 @@
 		id?: string;
 		name?: string;
 		tool_id?: string;
+		method?: string;
 		display_label?: string;
 		running_label?: string;
 		arguments?: string;
@@ -420,25 +420,8 @@
 					? 'shimmer'
 					: ''}"
 			>
-				<!-- Status icon -->
-				{#if isActive}
-					<!-- The shimmer alone shows activity -->
-				{:else if isRejected}
-					<div class="text-red-400 dark:text-red-500">
-						<XMark className="size-4" strokeWidth="2.5" />
-					</div>
-				{:else if isError}
-					<div class="text-red-500 dark:text-red-400">
-						<XMark className="size-4" strokeWidth="2.5" />
-					</div>
-				{:else if isDone}
-					<div class="text-emerald-500 dark:text-emerald-400">
-						<CheckCircle className="size-4" strokeWidth="2" />
-					</div>
-				{:else}
-					<div class="text-base-400 dark:text-base-500">
-						<WrenchSolid className="size-3.5" />
-					</div>
+				{#if needsInput || needsApproval}
+					<WrenchSolid className="size-3.5 shrink-0" />
 				{/if}
 
 				<!--
@@ -494,6 +477,10 @@
 								>{/if}
 						</span>
 					{/if}
+					<!-- Failed or denied -->
+					{#if !isActive && (isRejected || isError)}
+						<div class="shrink-0 self-center"><XMark className="size-4" /></div>
+					{/if}
 				</div>
 
 				{#if needsApproval && !isAskUser}
@@ -544,7 +531,7 @@
 								class="text-base-400 dark:text-base-500 hover:text-base-600 dark:hover:text-base-300 transition-colors duration-100"
 								on:click|stopPropagation={() => (showTerminal = true)}
 							>
-								<Icon name="terminal" size={14} />
+								<Icon name="terminal" class="size-3.5" />
 							</button>
 						</Tooltip>
 					{/if}

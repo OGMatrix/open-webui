@@ -54,6 +54,7 @@ from open_webui.utils.auth import (
     validate_password,
 )
 from open_webui.utils.chat_variables import ChatVariablesError, normalize_user_variables, validate_user_variables
+from open_webui.utils.misc import validate_email_format
 from open_webui.utils.validate import BACKGROUND_IMAGE_MAX_BYTES, validate_background_image
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -255,6 +256,8 @@ class SharingPermissions(BaseModel):
     public_notes: bool = False
     canvas: bool = False
     public_canvas: bool = False
+    artifacts: bool = False
+    public_artifacts: bool = False
     folders: bool = False
     automations: bool = False
     public_chats: bool = False
@@ -299,6 +302,7 @@ class FeaturesPermissions(BaseModel):
     api_keys: bool = False
     notes: bool = True
     canvas: bool = True
+    artifacts: bool = True
     channels: bool = True
     encrypted_channels: bool = False
     teams: bool = False
@@ -445,8 +449,10 @@ def _calculate_streaks(heatmap: list[dict]) -> dict[str, int]:
         else:
             current_run = 0
 
+    # Today counts once something is sent; until then the streak is the one that ended yesterday.
+    days = heatmap if heatmap and heatmap[-1].get('messages', 0) > 0 else heatmap[:-1]
     current = 0
-    for day in reversed(heatmap):
+    for day in reversed(days):
         if day.get('messages', 0) <= 0:
             break
         current += 1
@@ -868,6 +874,16 @@ async def get_user_usage_by_session_user(
     )
 
 
+@router.get('/usage/daily')
+async def get_user_daily_usage_by_session_user(
+    user=Depends(get_verified_user), db: AsyncSession = Depends(get_async_session)
+):
+    """The last year day by day, without the lifetime totals that take every message to work out."""
+    now = int(time.time())
+    heatmap = await ChatMessages.get_user_daily_usage(user.id, now - 365 * 86400, now, timezone=user.timezone, db=db)
+    return {'heatmap': heatmap, 'current_streak': _calculate_streaks(heatmap)['current']}
+
+
 # Get User By Id
 
 
@@ -1137,6 +1153,12 @@ async def update_user_by_id(
 
     if user:
         if form_data.email is not None and form_data.email.lower() != user.email:
+            if not validate_email_format(form_data.email.lower()):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=ERROR_MESSAGES.INVALID_EMAIL_FORMAT,
+                )
+
             email_user = await Users.get_user_by_email(form_data.email.lower(), db=db)
             if email_user:
                 raise HTTPException(

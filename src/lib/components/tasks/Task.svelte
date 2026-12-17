@@ -226,7 +226,7 @@
 	<!-- Full width with the folder Overview's margins, so the rail sits at the right edge. -->
 	<div class="w-full px-2.5 pt-0.5 pb-16 @container md:px-3.5">
 		<!-- Columns follow the space the page has, not the window: tabs and splits can be narrow. -->
-		<div class="grid w-full gap-7 @2xl:grid-cols-[minmax(0,1fr)_13rem]">
+		<div class="grid w-full gap-7 @2xl:grid-cols-[minmax(0,1fr)_16rem]">
 			<div class="min-w-0">
 				<div class="flex items-center gap-1 text-xs text-base-400 dark:text-base-500">
 					<a
@@ -253,11 +253,11 @@
 										toast.success($i18n.t('Copied link to clipboard'));
 									}}
 								>
-									<FileNavIcon name="copy" size={14} />{$i18n.t('Copy link')}
+									<FileNavIcon name="copy" class="size-3.5" />{$i18n.t('Copy link')}
 								</button>
 								{#if $user?.role === 'admin' || task.user_id === $user?.id || task.folder?.user_id === $user?.id}
 									<button type="button" on:click={() => (showDelete = true)}>
-										<FileNavIcon name="trash" size={14} />{$i18n.t('Delete')}
+										<FileNavIcon name="trash" class="size-3.5" />{$i18n.t('Delete')}
 									</button>
 								{/if}
 							</DropdownMenu>
@@ -341,7 +341,7 @@
 													><Spinner className="size-3" /></span
 												>
 											{:else}
-												<FileNavIcon name="chat-lines" size={14} />
+												<FileNavIcon name="chat-lines" class="size-3.5" />
 											{/if}
 										</span>
 										<span class="min-w-0 flex-1 truncate">{chat.title}</span>

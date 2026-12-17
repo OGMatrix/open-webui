@@ -26,8 +26,8 @@
 	export let chatId = '';
 	export let tabActive = true;
 	export let streaming = false;
-	export let artifacts: Writable<{ type: string; content: string }[]> = writable([]);
-	export let onOpenArtifacts: (code?: string) => void = () => {};
+	export let previews: Writable<{ type: string; content: string }[]> = writable([]);
+	export let onOpenPreview: (code?: string) => void = () => {};
 	export let onOpenMachinePath: OpenMachinePath;
 	export let onChatUpdate: (chat: { id: string; title?: string }) => void = () => {};
 	export let parentChatId = '';
@@ -85,7 +85,9 @@
 			.flatMap((message: any) => message.files ?? [])
 			.filter(
 				(item: any) =>
-					['doc', 'text', 'note', 'chat', 'folder', 'collection'].includes(item.type) ||
+					['doc', 'text', 'note', 'canvas', 'artifact', 'chat', 'folder', 'collection'].includes(
+						item.type
+					) ||
 					(item.type === 'file' && !isRasterImageContentType(item?.content_type))
 			);
 	const embeddedDraft = initialView?.embeddedDraft ?? {
@@ -129,8 +131,8 @@
 		bind:prompt={draft}
 		bind:streaming
 		bind:files
-		{artifacts}
-		{onOpenArtifacts}
+		{previews}
+		{onOpenPreview}
 		{onOpenMachinePath}
 		draftTitle={title}
 		draftFolderId={parentFolderId}
