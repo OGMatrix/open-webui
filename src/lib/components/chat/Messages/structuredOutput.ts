@@ -534,9 +534,6 @@ function indexToolCalls(output: OutputItem[]): {
 } {
 	const toolOutputByCallId: Record<string, OutputItem> = {};
 	const toolCallByCallId: Record<string, OutputItem> = {};
-	// Shown after the group of calls that made them, and once per reply: where each was last changed.
-	const currentResources: OutputDisplayItem[] = [];
-	const latestResources = new Map<string, OutputDisplayItem>();
 
 	for (const item of output) {
 		if (item?.type === 'function_call_output' && item.call_id) {
@@ -596,6 +593,9 @@ export function buildOutputDisplayItems(
 
 	const displayItems: OutputDisplayItem[] = [];
 	const currentDetailTokens: OutputDetailToken[] = [];
+	// Shown after the group of calls that made them, and once per reply: where each was last changed.
+	const currentResources: OutputDisplayItem[] = [];
+	const latestResources = new Map<string, OutputDisplayItem>();
 	const { toolOutputByCallId, toolCallByCallId } = indexToolCalls(output);
 
 	/**
