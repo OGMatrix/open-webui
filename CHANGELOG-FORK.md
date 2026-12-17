@@ -13,6 +13,20 @@ Releases are produced by the `Fork · Release` workflow, which writes this file.
 
 <!-- fork-release: new entries are inserted directly below this line -->
 
+## [0.14.1-ogm.1] - 2026-12-17
+
+Built on Open WebUI `0.14.1` (`upstream/dev` at `3a24d6a16`), fork commit `a5699ba35`.
+
+Upstream: 103 commit(s) merged from open-webui/open-webui, 0.14.0 to 0.14.1.
+
+### Fixed
+
+- **i18n:** restore translations the upstream merge left empty (63c029e50)
+- **structuredOutput:** scope the resource declarations where they are used (a5699ba35)
+
+### Changed
+
+- The chat reports on its own context, server, and state (e20ff5b2c)
 ## [0.14.0-ogm.1] - 2026-12-15
 
 Built on Open WebUI `0.14.0` (`upstream/dev` at `43d750e34`), fork commit `222feccdb`.
